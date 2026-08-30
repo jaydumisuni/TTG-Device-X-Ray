@@ -16,6 +16,10 @@ from .pipeline import write_bundle
 from .platform_tools import PlatformToolsRunner
 from .profile_loader import ProfileLoader
 from .regional_compare import RegionalCompareError, compare_regional_sources
+from .regional_tree_manifest import (
+    RegionalTreeManifestError,
+    build_xiaomi_regional_manifest_from_tree,
+)
 from .repair_readiness import build_repair_readiness
 from .transports.adb import AdbProbe
 from .transports.apple import AppleProbe
@@ -75,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Right X-Ray bundle directory, transport_evidence.json, or manifest JSON",
     )
     compare.add_argument("--output", type=Path, help="Optional JSON report path")
+
+    regional_tree = subparsers.add_parser(
+        "manifest-regional-tree",
+        help="Build a read-only Android regional manifest from an extracted ROM tree",
+    )
+    regional_tree.add_argument("path", type=Path, help="Extracted firmware tree root")
+    regional_tree.add_argument("--output", type=Path, help="Optional manifest JSON path")
 
     ipsw = subparsers.add_parser(
         "inspect-ipsw", help="Inspect an Apple IPSW BuildManifest without restoring"
@@ -201,6 +212,21 @@ def _run_regional_compare(args: argparse.Namespace) -> int:
         return 2
 
     body = json.dumps(report, indent=2) + "\n"
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(body, encoding="utf-8")
+    print(body, end="")
+    return 0
+
+
+def _run_regional_tree_manifest(args: argparse.Namespace) -> int:
+    try:
+        manifest = build_xiaomi_regional_manifest_from_tree(args.path)
+    except RegionalTreeManifestError as exc:
+        print(json.dumps({"error": str(exc)}, indent=2))
+        return 2
+
+    body = json.dumps(manifest, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(body, encoding="utf-8")
@@ -448,6 +474,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "compare-regional":
         return _run_regional_compare(args)
+
+    if args.command == "manifest-regional-tree":
+        return _run_regional_tree_manifest(args)
 
     if args.command == "inspect-ipsw":
         try:
