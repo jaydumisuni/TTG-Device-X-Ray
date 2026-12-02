@@ -98,6 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional unsigned JSON inventory report (not a signed X-Ray scan)",
     )
 
+    host = subparsers.add_parser("host-scan", help="Collect native read-only host hardware evidence")
+    host.add_argument("--output", type=Path, help="New unsigned JSON report path")
+    host.add_argument("--acpi-dir", type=Path, help="New directory for validated definition table bytes")
+
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
 
@@ -178,6 +182,25 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     runner = CommandRunner()
     platform_tools = PlatformToolsRunner(runner)
+
+    if args.command == "host-scan":
+        from .host_hardware import scan_host
+
+        if args.output and args.output.exists():
+            parser_error = {"error": "host report path already exists"}
+            print(json.dumps(parser_error))
+            return 2
+        try:
+            payload = scan_host(runner, archive=args.acpi_dir)
+        except OSError as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "host report or archive creation"}))
+            return 2
+        body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(body)
+        print(body, end="")
+        return 0 if any(x["status"] in {"observed", "partial"} for x in payload["sections"].values()) else 2
 
     if args.command == "discover":
         try:
