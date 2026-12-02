@@ -63,7 +63,7 @@ def test_probe_error_distinguished_from_empty():
 
 
 def test_unsupported_platform_not_success():
-    r = scan_host(system="Darwin")
+    r = scan_host(system="UnknownOS")
     assert not r["physical_completeness_claimed"] and not r["write_allowed"]
     assert all(x["status"] == "unavailable" for x in r["sections"].values())
 

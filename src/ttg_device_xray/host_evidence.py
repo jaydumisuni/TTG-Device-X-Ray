@@ -1,0 +1,221 @@
+"""Local snapshot integrity, provenance and contradiction checks.
+
+A hash is not a signature or an authenticity/authorization claim.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+MAX_REPORT = 32 * 1024 * 1024
+MAX_TABLE = 4 * 1024 * 1024
+HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, allow_nan=False).encode("ascii")
+
+
+def hash_value(value: object) -> str:
+    return sha256(canonical(value)).hexdigest()
+
+
+def source_generation() -> dict:
+    root = Path(__file__).resolve().parent
+    names = ("host_hardware.py", "host_detail.py", "host_evidence.py", "host_firmware.py", "host_darwin.py", "cli.py", "command.py")
+    hashes = {name: sha256((root/name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for name in names}
+    return {"files": hashes, "sha256": hash_value(hashes), "scope": "host scanner source files with LF-normalized line endings"}
+
+
+def instance_identity(system: str) -> str | None:
+    try:
+        if system == "Linux":
+            value = Path("/etc/machine-id").read_text(encoding="ascii").strip()
+        elif system == "Windows":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                value = winreg.QueryValueEx(key, "MachineGuid")[0]
+        else:
+            return None
+        if not isinstance(value, str) or not value or len(value)>128:
+            return None
+        return sha256(("ttg.xray.os-instance.v1:"+system+":"+value.lower()).encode()).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def first(value: object) -> dict:
+    return value[0] if isinstance(value, list) and value and isinstance(value[0], dict) else {}
+
+
+def reconcile(system: str, sections: dict, detail: dict) -> dict:
+    checks = []
+    def add(name: str, expected: object, actual: object, scope: str) -> None:
+        status = "unknown" if expected is None or actual is None else (
+            "agree" if expected == actual else "conflict")
+        checks.append({"check": name, "expected": expected, "actual": actual,
+                       "status": status, "scope": scope})
+    def sec(name: str) -> object:
+        return sections.get(name, {}).get("data")
+    def det(name: str) -> dict:
+        return detail.get(name, {}).get("data") or {}
+    topology = det("core_topology")
+    memory = det("smbios_memory")
+    if system == "Windows":
+        cpus = sec("cpu")
+        if not isinstance(cpus, list):
+            cpus = []
+        for cim, native in (("NumberOfCores", "physical_core_count"),
+                            ("NumberOfLogicalProcessors", "logical_count")):
+            vals = [x.get(cim) for x in cpus if isinstance(x,dict)]
+            expected = sum(vals) if vals and len(vals)==len(cpus) and all(
+                type(v) is int and v>0 for v in vals) else None
+            add(cim, expected, topology.get(native), "CIM vs active OS affinity topology")
+        modules = first(sec("memory")).get("Modules")
+        vals = [x.get("Capacity") for x in modules] if isinstance(modules,list) else []
+        expected = sum(vals) if vals and all(type(v) is int and v>0 for v in vals) else None
+        known = memory.get("modules",[])
+        actual = memory.get("total_known_bytes") if known and all(x.get("size_known") for x in known) else None
+        add("installed_memory_bytes", expected, actual, "CIM vs raw SMBIOS type 17; shared firmware origin")
+        pnp = first(sec("pci_pnp"))
+        drivers = first(sec("drivers"))
+        versions: dict[str,set] = {}
+        for x in drivers.get("bindings",[]):
+            if x.get("device_id") and x.get("version"):
+                versions.setdefault(x["device_id"],set()).add(x["version"])
+        for x in pnp.get("devices",[]):
+            actual = versions.get(x.get("id"),set())
+            if x.get("driver_version") and len(actual)==1:
+                add("driver_version:"+x["id"], x["driver_version"], next(iter(actual)),
+                    "Configuration Manager vs signed-driver CIM inventory")
+            elif len(actual)>1:
+                checks.append({"check":"driver_version:"+x["id"],"status":"unknown",
+                               "scope":"multiple inventory versions; active selection unresolved"})
+    elif system == "Linux":
+        spd = det("direct_spd")
+        populated = [x for x in memory.get("modules", []) if x.get("populated") is True]
+        spd_rows = spd.get("modules", [])
+        checks.append({"check":"direct_spd_slot_coverage","status":"unknown" if not populated or len(spd_rows)!=len(populated) else "agree",
+                       "expected":len(populated) if memory else None,"actual":len(spd_rows),
+                       "scope":"SPD count only; slot identity and memory compatibility not inferred"})
+        cpu = sec("cpu")
+        add("logical_cpu_count", cpu.get("logical_count") if isinstance(cpu,dict) else None,
+            topology.get("logical_count"), "/proc/cpuinfo vs online sysfs sibling topology")
+    return {"checks": checks, "conflict_count": sum(x["status"]=="conflict" for x in checks),
+            "unknown_count": sum(x["status"]=="unknown" for x in checks),
+            "scope": "selected cross-source consistency checks, not independent certification"}
+
+
+def read_report(path: Path) -> dict:
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_REPORT+1)
+    if len(raw)>MAX_REPORT:
+        raise ValueError("host report exceeds bound")
+    def unique(pairs):
+        result = {}
+        for key,val in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key]=val
+        return result
+    def reject_constant(_: str):
+        raise ValueError("non-finite JSON number")
+    value=json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+    if not isinstance(value,dict):
+        raise ValueError("host report is not an object")
+    return value
+
+
+def verify(report: dict, archive: Path | None = None) -> dict:
+    if report.get("schema")!="ttg.xray.host-hardware.v1":
+        raise ValueError("unsupported host report schema")
+    body=dict(report)
+    stored=body.pop("evidence_sha256",None)
+    if not isinstance(stored,str) or not HEX.fullmatch(stored) or hash_value(body)!=stored:
+        raise ValueError("host report digest mismatch")
+    if body.get("write_allowed") is not False or body.get("host_read_only") is not True:
+        raise ValueError("invalid observation authority")
+    generation=body.get("source_generation")
+    if not isinstance(generation,dict) or not isinstance(generation.get("files"),dict):
+        raise ValueError("missing source binding")
+    hashes=generation["files"]
+    required={"host_hardware.py","host_detail.py","host_evidence.py","host_firmware.py","host_darwin.py","cli.py","command.py"}
+    if set(hashes)!=required or any(not isinstance(v,str) or not HEX.fullmatch(v) for v in hashes.values()):
+        raise ValueError("invalid source file digests")
+    if hash_value(hashes)!=generation.get("sha256"):
+        raise ValueError("invalid source generation digest")
+    acpi=body.get("sections",{}).get("acpi",{}).get("data") or {}
+    tables=acpi.get("tables",[])
+    archived=[x for x in tables if "archive_file" in x]
+    checked=0
+    if archive is not None:
+        if archive.is_symlink() or not archive.is_dir():
+            raise ValueError("archive must be a real directory")
+        expected=set()
+        from .host_hardware import acpi_table
+        for item in archived:
+            name=item["archive_file"]
+            if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}-[0-9a-f]{64}\.aml",name):
+                raise ValueError("invalid archive filename")
+            if name in expected:
+                raise ValueError("duplicate archive entry")
+            expected.add(name)
+            p=archive/name
+            if p.is_symlink() or not p.is_file():
+                raise ValueError("archive missing or nonregular entry")
+            with p.open("rb") as stream:
+                data=stream.read(MAX_TABLE+1)
+            actual=acpi_table(data)
+            if any(item.get(k)!=actual[k] for k in ("sha256","signature","length")) or actual["signature"] not in {"DSDT","SSDT"}:
+                raise ValueError("archive content mismatch")
+            checked+=1
+        if {p.name for p in archive.iterdir()}!=expected:
+            raise ValueError("archive inventory mismatch")
+    return {"report_integrity_verified":True,"archive_expected":len(archived),
+            "archive_verified":checked if archive is not None else None,
+            "archive_all_verified":archive is not None and checked==len(archived),
+            "source_generation":generation["sha256"],
+            "source_matches_local":generation==source_generation(),
+            "signed":False,"authority_granted":False,
+            "scope":"local integrity only, no provenance authenticity or hardware attestation"}
+
+
+def compare(before: dict, after: dict) -> dict:
+    verify(before)
+    verify(after)
+    a,b=before.get("os_instance_sha256"),after.get("os_instance_sha256")
+    if before.get("system") != after.get("system") or not isinstance(a,str) or not HEX.fullmatch(a) or a!=b:
+        raise ValueError("snapshots do not bind to the same known OS instance")
+    def time(report):
+        t=datetime.fromisoformat(report["finished_at"])
+        if t.tzinfo is None:
+            raise ValueError("timestamp lacks timezone")
+        return t.astimezone(timezone.utc)
+    if time(after)<time(before):
+        raise ValueError("snapshot order is reversed")
+    def nodes(report):
+        p=first(report.get("sections",{}).get("pci_pnp",{}).get("data"))
+        if "devices" in p:
+            return {x["id"]:x for x in p.get("devices",[])},(
+                not p.get("changed_during_scan") and not p.get("truncated") and
+                not p.get("locate_failures"))
+        data=report.get("sections",{}).get("pci_pnp",{}).get("data")
+        return ({x["key"]:x for x in data if isinstance(x,dict) and "key" in x},
+                report.get("sections",{}).get("pci_pnp",{}).get("status")=="observed") if isinstance(data,list) else ({},False)
+    old,ok1=nodes(before)
+    new,ok2=nodes(after)
+    changes=sorted(k for k in old.keys()&new.keys() if hash_value(old[k])!=hash_value(new[k]))
+    return {"same_os_instance":True,
+            "device_scope":"Windows present devnodes or Linux PCI nodes only",
+            "enumeration_complete_in_scope":ok1 and ok2,
+            "added":sorted(new.keys()-old.keys()) if ok1 and ok2 else None,
+            "removed":sorted(old.keys()-new.keys()) if ok1 and ok2 else None,
+            "changed_observations":changes,"previous_generation":before["source_generation"]["sha256"],
+            "current_generation":after["source_generation"]["sha256"],
+            "authority_granted":False,"historical_comparison":True}

@@ -101,6 +101,15 @@ def build_parser() -> argparse.ArgumentParser:
     host = subparsers.add_parser("host-scan", help="Collect native read-only host hardware evidence")
     host.add_argument("--output", type=Path, help="New unsigned JSON report path")
     host.add_argument("--acpi-dir", type=Path, help="New directory for validated definition table bytes")
+    host.add_argument("--allow-privileged-firmware-reads", action="store_true",
+                      help="Linux only: explicitly permit bounded sudo -n firmware reads if denied")
+
+    verify = subparsers.add_parser("host-verify", help="Verify local host report and optional ACPI archive integrity")
+    verify.add_argument("report", type=Path)
+    verify.add_argument("--acpi-dir", type=Path)
+    compare_host = subparsers.add_parser("host-compare", help="Compare two verified snapshots of the same OS instance")
+    compare_host.add_argument("before", type=Path)
+    compare_host.add_argument("after", type=Path)
 
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
@@ -183,6 +192,18 @@ def main(argv: list[str] | None = None) -> int:
     runner = CommandRunner()
     platform_tools = PlatformToolsRunner(runner)
 
+    if args.command in {"host-verify", "host-compare"}:
+        from .host_evidence import read_report, verify, compare
+        try:
+            payload = (verify(read_report(args.report), args.acpi_dir)
+                       if args.command == "host-verify" else
+                       compare(read_report(args.before), read_report(args.after)))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "host evidence validation"}))
+            return 2
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
     if args.command == "host-scan":
         from .host_hardware import scan_host
 
@@ -191,8 +212,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(parser_error))
             return 2
         try:
-            payload = scan_host(runner, archive=args.acpi_dir)
-        except OSError as exc:
+            payload = scan_host(runner, archive=args.acpi_dir,
+                                allow_privileged=args.allow_privileged_firmware_reads)
+        except (OSError, ValueError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "host report or archive creation"}))
             return 2
         body = json.dumps(payload, indent=2, sort_keys=True) + "\n"

@@ -4,3 +4,15 @@ Run `ttg-xray host-scan --output host.json`. This is a separate unsigned, read-o
 Not yet implemented: ACPI namespace disassembly, interrupt semantics, full SPD, direct power-rail verification, cross-OS reconciliation, hotplug/resume, macOS adapter, actual hardware compatibility certification. Existing mobile commands and signing contracts unchanged. No build/package promotion.
 
 API references: Microsoft Learn, [Enumerate Installed Devices](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/enumerating-installed-devices), [CM_Get_Parent](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_parent), [CM_Get_DevNode_PropertyW](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_devnode_propertyw), Windows SDK devpkey.h. Instance IDs are represented by local SHA-256 tokens; hardware and compatible IDs are OS observations, not a complete privacy anonymization.
+
+## Second native-host increment
+- Active CPU topology: Windows GetLogicalProcessorInformationEx and Linux online/thread-sibling sysfs; efficiency classes are OS values, not inferred architecture labels.
+- Raw SMBIOS type 16/17 decoding, bounded and excluding serial/asset/UUID fields. Direct DDR4 SPD only through already-bound Linux ee1004, base CRC verified; no bus sweep or driver installation. SMBIOS versus SPD count is not a slot assignment.
+- Windows CIM allocated resource relationships and signed driver inventory/service state; Linux PCI resources, bus topology, hwmon and EFI boot load-option decoder. Unknown firmware GPIO/interrupt mapping and hidden power rails remain unproven.
+- Linux \`--allow-privileged-firmware-reads\` is opt-in and uses existing sudo authorization only for fixed bounded reads of DSDT/SSDT and SMBIOS. No permission policy changes, no interactive password prompt, no elevated project code. Default remains unprivileged.
+- \`host-verify REPORT --acpi-dir ARCHIVE\` checks the report digest, source-generation binding and archive inventory/hashes. It cannot authenticate an unsigned report. \`host-compare BEFORE AFTER\` compares verified snapshots for the same OS instance; no stale snapshot is treated as current or a cross-OS match. Source identity normalizes CRLF to LF, not exact file-byte identity. Earlier pre-source-binding candidate reports require a fresh scan.
+- No new mandatory product dependency. No installer/build/promotion; independent review and production packaging remain outstanding.
+
+References: Microsoft GetLogicalProcessorInformationEx and PROCESSOR_RELATIONSHIP; Microsoft GetSystemFirmwareTable RawSMBIOSData; DMTF DSP0134 SMBIOS types 16 and 17; Linux kernel CPU topology/sysfs, ee1004 and hwmon interfaces; UEFI 2.10 Boot Manager EFI_LOAD_OPTION. ACPICA tooling not yet available: Lumi local request returned HTTP 401; no alternate download or system install was performed.
+
+macOS adapter is a fixture-only candidate using system_profiler, sysctl, IORegistry, diskutil, pmset and sw_vers. It does not yet qualify ACPI, UEFI, thermal, driver, resources or a complete registry topology. No macOS session has been run.

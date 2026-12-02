@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import struct
+import subprocess
 from typing import Any
 
 from .command import CommandRunner, Runner
@@ -19,7 +20,7 @@ MAX_TABLES = 128
 MAX_ROWS = 512
 SECTIONS = (
     "cpu", "board_bios", "memory", "pci_pnp", "storage", "display",
-    "battery", "thermal", "sleep", "uefi", "acpi",
+    "battery", "thermal", "sleep", "uefi", "acpi", "resources", "drivers",
 )
 
 
@@ -181,6 +182,28 @@ WINDOWS_PROBES = {
     "display": "@{Adapters=@(Get-CimInstance Win32_VideoController | Select Name,AdapterCompatibility,VideoProcessor,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate,Status);Monitors=@(Get-CimInstance -Namespace root/wmi WmiMonitorID | ForEach-Object {@{Manufacturer=-join ($_.ManufacturerName|Where-Object {$_}|ForEach-Object {[char]$_});Product=-join ($_.ProductCodeID|Where-Object {$_}|ForEach-Object {[char]$_});Active=$_.Active}})}",
     "battery": "@{Battery=@(Get-CimInstance Win32_Battery | Select Name,EstimatedChargeRemaining,BatteryStatus,DesignVoltage); Capacity=@(Get-CimInstance -Namespace root/wmi BatteryFullChargedCapacity | Select FullChargedCapacity); Status=@(Get-CimInstance -Namespace root/wmi BatteryStatus | Select PowerOnline,Charging,Discharging,DischargeRate,ChargeRate,RemainingCapacity,Voltage)}",
     "thermal": "Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature | Select CurrentTemperature,CriticalTripPoint,PassiveTripPoint",
+    "resources": r"""
+$sha=[Security.Cryptography.SHA256]::Create()
+function Token([string]$v){if(!$v){return $null};[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($v.ToUpperInvariant()))).Replace('-','').ToLowerInvariant()}
+$all=@(Get-CimInstance Win32_PnPAllocatedResource)
+$rows=@(foreach($a in ($all|Select-Object -First 4096)){
+ $r=$a.Antecedent
+ [pscustomobject]@{device_id=(Token $a.Dependent.DeviceID);kind=$r.CimClass.CimClassName;irq=$r.IRQNumber;start=$r.StartingAddress;dma=$r.DMAChannel}
+})
+@{reported_count=$all.Count;truncated=($all.Count -gt 4096);allocations=$rows;irq=@(Get-CimInstance Win32_IRQResource | Select IRQNumber,Shareable,TriggerLevel,TriggerType,Vector);ports=@(Get-CimInstance Win32_PortResource | Select StartingAddress,EndingAddress);memory=@(Get-CimInstance Win32_DeviceMemoryAddress | Select StartingAddress,EndingAddress);scope='OS allocated resources, not firmware _CRS or GPIO pin routing'}
+$sha.Dispose()
+""",
+    "drivers": r"""
+$sha=[Security.Cryptography.SHA256]::Create()
+function Token([string]$v){if(!$v){return $null};[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($v.ToUpperInvariant()))).Replace('-','').ToLowerInvariant()}
+$all=@(Get-CimInstance Win32_PnPSignedDriver)
+$bindings=@(foreach($a in ($all|Select-Object -First 1024)){
+ [pscustomobject]@{device_id=(Token $a.DeviceID);name=$a.DeviceName;provider=$a.DriverProviderName;version=$a.DriverVersion;inf=$a.InfName;signed=$a.IsSigned;driver_name=$a.DriverName}
+})
+$services=@(Get-CimInstance Win32_SystemDriver | Select Name,State,Started,StartMode,Status)
+@{reported_count=$all.Count;truncated=($all.Count -gt 1024);bindings=$bindings;services=$services;scope='Windows signed-driver inventory and service state; not proof of functional driver behavior'}
+$sha.Dispose()
+""",
     "sleep": "& powercfg.exe /a; if($LASTEXITCODE -ne 0){throw 'powercfg failed'}",
     "uefi": "& bcdedit.exe /enum firmware; if($LASTEXITCODE -ne 0){throw 'firmware boot enumeration failed'}",
 }
@@ -324,7 +347,7 @@ def windows_probe(name: str, runner: Runner) -> dict:
         "$r=@(& {" + script + "}); ConvertTo-Json -InputObject $r -Depth 7 -Compress"
     )
     result = runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                        timeout=12)
+                        timeout=25 if name == "drivers" else 12)
     if result.return_code != 0 or result.timed_out:
         return unavailable(source, "timeout" if result.timed_out else "native query failed")
     if len(result.stdout) > 8 * 1024 * 1024:
@@ -336,6 +359,8 @@ def windows_probe(name: str, runner: Runner) -> dict:
     if not isinstance(data, list):
         return unavailable(source, "unexpected native output")
     status = "observed" if data else "empty_observation"
+    if name in {"drivers", "resources"} and data and isinstance(data[0], dict) and data[0].get("truncated"):
+        status = "partial"
     return observed(source, data, status, raw_stdout_sha256=digest(result.stdout.encode()))
 
 
@@ -368,7 +393,8 @@ def sys_entries(path: Path, names: tuple[str, ...], pattern: str = "*") -> dict:
         return unavailable(str(path), "sysfs enumeration failed")
 
 
-def linux_acpi(sys: Path, archive: Path | None = None) -> dict:
+def linux_acpi(sys: Path, archive: Path | None = None, allow_privileged: bool = False) -> dict:
+    from .host_detail import linux_firmware_bytes
     root = sys / "firmware/acpi/tables"
     entries: list[dict] = []
     errors: list[str] = []
@@ -382,11 +408,10 @@ def linux_acpi(sys: Path, archive: Path | None = None) -> dict:
             errors.append("table count bound")
         for file in sorted(files)[:MAX_TABLES]:
             try:
-                with file.open("rb") as stream:
-                    raw = stream.read(MAX_TABLE + 1)
+                raw = linux_firmware_bytes(file, allow_privileged)
                 item = archive_table(raw, archive, str(file.relative_to(root)))
                 entries.append(dict(item, table_path=str(file.relative_to(root))))
-            except (OSError, ValueError):
+            except (OSError, ValueError, subprocess.TimeoutExpired):
                 errors.append("inaccessible or invalid: " + str(file.relative_to(root)))
         expected = {"DSDT": sum(x.name == "DSDT" for x in files),
                     "SSDT": sum(x.name.startswith("SSDT") for x in files)}
@@ -402,7 +427,7 @@ def linux_acpi(sys: Path, archive: Path | None = None) -> dict:
 
 
 def linux_sections(runner: Runner, sys: Path = Path("/sys"), proc: Path = Path("/proc"),
-                   archive: Path | None = None) -> dict:
+                   archive: Path | None = None, allow_privileged: bool = False) -> dict:
     dmi = sys / "class/dmi/id"
     cpu = read_text(proc / "cpuinfo", 1024 * 1024)
     rows = []
@@ -438,7 +463,7 @@ def linux_sections(runner: Runner, sys: Path = Path("/sys"), proc: Path = Path("
         "sleep": observed(str(sys / "power"), attributes(sys / "power", ("state", "mem_sleep")), "partial"),
         "uefi": observed(str(sys / "firmware/efi"), {"efi_sysfs_present": (sys / "firmware/efi").is_dir(),
                          "boot_entries": None}, "partial"),
-        "acpi": linux_acpi(sys, archive),
+        "acpi": linux_acpi(sys, archive, allow_privileged),
     }
     command = ["lsblk", "--json", "--bytes", "--output",
                "NAME,KNAME,TYPE,SIZE,FSTYPE,PTTYPE,PARTTYPE,PKNAME,MODEL,TRAN"]
@@ -455,9 +480,11 @@ def linux_sections(runner: Runner, sys: Path = Path("/sys"), proc: Path = Path("
 
 
 def scan_host(runner: Runner | None = None, system: str | None = None,
-              archive: Path | None = None) -> dict:
+              archive: Path | None = None, allow_privileged: bool = False) -> dict:
     runner = runner or CommandRunner()
     system = system or platform.system()
+    if allow_privileged and system != "Linux":
+        raise ValueError("explicit privileged firmware reads are Linux only")
     if archive is not None:
         archive.mkdir(exist_ok=False)
     start = datetime.now(timezone.utc).isoformat()
@@ -466,16 +493,28 @@ def scan_host(runner: Runner | None = None, system: str | None = None,
         sections["pci_pnp"] = windows_pnp()
         sections["acpi"] = windows_acpi(archive)
     elif system == "Linux":
-        sections = linux_sections(runner, archive=archive)
+        sections = linux_sections(runner, archive=archive, allow_privileged=allow_privileged)
+    elif system == "Darwin":
+        from .host_darwin import collect
+        sections = collect(runner)
     else:
         sections = {name: unavailable(system, "native host adapter not implemented") for name in SECTIONS}
+    from .host_detail import capture
+    from .host_evidence import source_generation, instance_identity, reconcile
+    detail = capture(system, allow_privileged=allow_privileged)
     body = {
+        "detail": detail,
+        "source_generation": source_generation(),
+        "os_instance_sha256": instance_identity(system),
+        "consistency": reconcile(system, sections, detail),
+        "privileged_firmware_reads_requested": allow_privileged,
         "schema": "ttg.xray.host-hardware.v1", "system": system,
         "started_at": start, "finished_at": datetime.now(timezone.utc).isoformat(),
         "host_read_only": True, "write_allowed": False, "signed": False,
         "scope": "OS-visible host hardware observations, not physical completeness",
         "physical_completeness_claimed": False, "sections": sections,
+        "platform_adapter_qualification": "fixture_only" if system == "Darwin" else "live_candidate" if system in {"Windows","Linux"} else "unsupported",
     }
     body["evidence_sha256"] = digest(json.dumps(body, sort_keys=True, separators=(",", ":"),
-                                                 ensure_ascii=True).encode())
+                                                 ensure_ascii=True, allow_nan=False).encode())
     return body
