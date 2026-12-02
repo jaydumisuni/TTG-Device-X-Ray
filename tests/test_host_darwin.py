@@ -21,3 +21,17 @@ def test_macos_unavailable_is_not_success():
     assert result["acpi"]["status"]=="unavailable"
     assert result["board_bios"]["status"]=="unavailable"
     assert result["cpu"]["status"]=="partial"
+
+def test_loaded_kexts_exclude_addresses_and_uuids():
+    from ttg_device_xray.host_darwin import decode_loaded_kexts
+    r=decode_loaded_kexts("  1  0  0xffffff800000 0x1000 0x1000 as.vit9696.Lilu (1.7.1) DEADBEEF <1 2>\\n".replace("\\n","\n"))
+    assert r["loaded"]==[{"bundle_identifier":"as.vit9696.Lilu","version":"1.7.1"}]
+    assert "DEADBEEF" not in str(r) and "ffffff" not in str(r)
+
+def test_acpi_registry_topology_and_privacy():
+    from ttg_device_xray.host_darwin import decode_acpi_registry
+    r=decode_acpi_registry([{"IORegistryEntryName":"Root","serial-number":"PRIVATE",
+       "IORegistryEntryChildren":[{"IORegistryEntryName":"I2C0","IORegistryEntryChildren":[{"IORegistryEntryName":"TPD0"}]}]}])
+    assert r["nodes"][-1]["parent"]=="/Root/I2C0"
+    assert not r["nodes"][-1]["firmware_namespace_path_proven"]
+    assert "PRIVATE" not in str(r)

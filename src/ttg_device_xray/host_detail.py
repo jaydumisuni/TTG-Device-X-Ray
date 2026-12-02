@@ -302,6 +302,250 @@ def linux_resources(sys: Path) -> dict:
             "scope": "OS PCI IRQ and resource map; firmware GPIO/interrupt definitions not decoded"}
 
 
+def linux_irq_map(sys: Path) -> dict:
+    """Kernel IRQ number and controller-local hardware IRQ are distinct domains."""
+    root=sys/"kernel/irq"
+    if not root.is_dir():
+        return {"status":"unavailable","rows":[],"reason":"kernel IRQ interface absent"}
+    names=sorted((p for p in root.iterdir() if p.name.isascii() and p.name.isdecimal()),
+                 key=lambda p:int(p.name))
+    rows=[];errors=[]
+    for p in names[:4096]:
+        row={"linux_irq":int(p.name),"hwirq":None,"chip_name":None,
+             "handler_name":None,"trigger_type":None,"wakeup":None,"actions":[],
+             "physical_pin_proven":False}
+        for key,field in (("hwirq","hwirq"),("chip_name","chip_name"),
+                          ("name","handler_name"),("type","trigger_type"),
+                          ("wakeup","wakeup"),("actions","actions")):
+            try:
+                raw=read_bytes(p/key,4096).decode("utf-8","replace").strip()
+                if key=="hwirq":
+                    row[field]=int(raw,16 if raw.lower().startswith("0x") else 10)
+                    if row[field]<0:raise ValueError("negative hwirq")
+                elif key=="actions":
+                    row[field]=[v.strip() for v in raw.split(",") if v.strip()]
+                else:
+                    row[field]=raw or None
+            except (OSError,ValueError):
+                row[field]=[] if key=="actions" else None
+                errors.append({"irq":row["linux_irq"],"field":key})
+        rows.append(row)
+    changed={p.name for p in names}!={p.name for p in root.iterdir() if p.name.isascii() and p.name.isdecimal()}
+    return {"status":"partial" if errors or changed or len(names)>4096 else "observed" if rows else "empty_observation",
+            "rows":rows,"errors":errors,"reported_count":len(names),"changed":changed,
+            "truncated":len(names)>4096,
+            "scope":"Linux IRQ descriptors; hwirq is controller-local, never a physical board pin"}
+
+
+def correlate_irq_resources(allocated: dict, irq_map: dict) -> dict:
+    irq_rows=irq_map.get("rows",[])
+    mapping={}
+    for row in irq_rows:
+        n=row["linux_irq"]
+        if n in mapping:raise ValueError("duplicate Linux IRQ descriptor")
+        mapping[n]=row
+    result=[]
+    for row in allocated.get("rows",[]):
+        irqs=[]
+        # PCI IRQ 0 is a sentinel; never join to the legacy timer IRQ.
+        if type(row.get("irq")) is int and row["irq"]>0:
+            irqs.append((row["irq"],"pci_irq"))
+        for n in row.get("msi_irqs",[]):
+            if type(n) is int and n>0:irqs.append((n,"msi"))
+        for n,kind in irqs:
+            match=mapping.get(n)
+            result.append({"device_key":row["key"],"linux_irq":n,"allocation_kind":kind,
+                           "descriptor":match,"status":"observed" if match else "unresolved",
+                           "physical_pin_proven":False})
+    return {"rows":result,"unresolved_count":sum(x["status"]=="unresolved" for x in result),
+            "scope":"exact Linux IRQ number join, not controller-to-board pin translation",
+            "physical_pin_routing_proven":False}
+
+
+def linux_gpio_inventory(sys: Path) -> dict:
+    """Inventory kernel GPIO controllers and firmware paths without requesting lines."""
+    root=sys/"bus/gpio/devices"
+    if not root.is_dir():
+        return {"status":"unavailable","controllers":[],"reason":"GPIO bus unavailable"}
+    rows=[];errors=[]
+    entries=sorted(p for p in root.iterdir() if re.fullmatch(r"gpiochip[0-9]+",p.name))
+    for p in entries[:128]:
+        try:
+            target=p.resolve(strict=True)
+            if not target.is_relative_to(sys.resolve()):raise ValueError("unexpected sysfs path")
+            row={"key":p.name,"sysfs_path":str(target.relative_to(sys.resolve())),
+                 "firmware_path":None,"device_number":None,"line_count":None,"label":None,
+                 "line_inventory_status":"unavailable","physical_pin_mapping_proven":False}
+            for key,field in (("firmware_node/path","firmware_path"),("dev","device_number"),
+                              ("ngpio","line_count"),("label","label")):
+                try:
+                    value=read_bytes(target/key,4096).decode("utf-8","replace").strip()
+                    row[field]=int(value) if field=="line_count" else value or None
+                except (OSError,ValueError):
+                    pass
+            # GPIO uAPI v2 metadata-only calls on existing nodes, no line
+            # requests, state reads, configuration writes or elevation.
+            if sys==Path("/sys"):
+                try:
+                    row.update(gpio_line_metadata(Path("/dev")/p.name,row["device_number"]))
+                except (OSError,ValueError,ImportError) as exc:
+                    row["line_inventory_reason"]=type(exc).__name__
+            rows.append(row)
+        except (OSError,ValueError,RuntimeError):
+            errors.append(p.name)
+    changed=[p.name for p in entries]!=sorted(p.name for p in root.iterdir() if re.fullmatch(r"gpiochip[0-9]+",p.name))
+    return {"status":"partial" if errors or changed or len(entries)>128 or any(x["line_inventory_status"]!="observed" for x in rows)
+            else "observed" if rows else "empty_observation","controllers":rows,
+            "errors":errors,"changed":changed,"truncated":len(entries)>128,
+            "scope":"kernel GPIO chip and line metadata; no line acquisition, physical level or mux measurement"}
+
+
+def decode_gpio_line_info(raw: bytes, expected_offset: int) -> dict:
+    if len(raw)!=256:raise ValueError("unexpected GPIO line info size")
+    name,consumer,offset,attrs,flags=struct.unpack_from("=32s32sIIQ",raw)
+    if offset!=expected_offset or attrs>10:raise ValueError("GPIO line info identity mismatch")
+    def clean(v):return v.split(b"\0",1)[0].decode("utf-8","replace") or None
+    return {"offset":offset,"name":clean(name),"consumer":clean(consumer),
+            "flags":flags,"used":bool(flags&1),"active_low":bool(flags&2),
+            "input":bool(flags&4),"output":bool(flags&8),
+            "edge_rising":bool(flags&16),"edge_falling":bool(flags&32),
+            "physical_pin_proven":False,"line_value_read":False}
+
+
+def gpio_line_metadata(path: Path, device_number: str | None) -> dict:
+    import fcntl
+    import os
+    import stat
+    if (not re.fullmatch(r"/dev/gpiochip[0-9]+",str(path)) or
+            not isinstance(device_number,str) or not re.fullmatch(r"[0-9]+:[0-9]+",device_number)):
+        raise ValueError("unverified GPIO device")
+    # Linux generic ioctl encoding applies on the supported x86/ARM Linux ABIs.
+    import platform
+    if platform.machine().lower() not in {"x86_64","amd64","i386","i686","aarch64","arm64","armv7l","armv6l"}:
+        raise ValueError("GPIO ioctl ABI not admitted")
+    fd=os.open(path,os.O_RDONLY|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(fd)
+        if not stat.S_ISCHR(st.st_mode) or f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"!=device_number:
+            raise ValueError("GPIO character device identity mismatch")
+        chip=bytearray(68)
+        # GPIO_GET_CHIPINFO_IOCTL and GPIO_V2_GET_LINEINFO_IOCTL, UAPI linux/gpio.h.
+        fcntl.ioctl(fd,0x8044b401,chip,True)
+        name,label,count=struct.unpack("=32s32sI",chip)
+        def clean(v):return v.split(b"\0",1)[0].decode("utf-8","replace") or None
+        if clean(name)!=path.name or count>4096:raise ValueError("GPIO chip count or identity mismatch")
+        lines=[];errors=[]
+        for offset in range(count):
+            buf=bytearray(256)
+            struct.pack_into("=I",buf,64,offset)
+            try:
+                fcntl.ioctl(fd,0xc100b405,buf,True)
+                lines.append(decode_gpio_line_info(bytes(buf),offset))
+            except (OSError,ValueError):
+                errors.append(offset)
+        # Kernel metadata may change while walking; do not claim atomic snapshot.
+        return {"line_inventory_status":"partial" if errors else "observed","line_count":count,
+                "label":clean(label),"lines":lines,"line_errors":errors,"atomic_snapshot":False}
+    finally:
+        os.close(fd)
+
+
+
+
+def parse_pinctrl_ranges(text: str, label: str, base: int, count: int) -> list[dict]:
+    """Translate only kernel-declared linear GPIO ranges. Never fill holes."""
+    rows=[];used=set();pins=set()
+    for line in text.splitlines():
+        line=line.strip()
+        if not line or line=="GPIO ranges handled:":continue
+        m=re.fullmatch(r"(\d+): (\S+) GPIOS \[(\d+) - (\d+)\] PINS \[(\d+) - (\d+)\]",line)
+        if not m:raise ValueError("unrecognized pinctrl range record")
+        ident,name,lo,hi,first,last=m.groups()
+        if name!=label:raise ValueError("pinctrl range controller label mismatch")
+        lo,hi,first,last=map(int,(lo,hi,first,last))
+        if hi<lo or last<first or hi-lo!=last-first or not base<=lo<=hi<base+count:
+            raise ValueError("invalid pinctrl range boundaries")
+        if hi-lo>=4096 or last>=2**31:raise ValueError("pinctrl range exceeds bound")
+        offsets=set(range(lo-base,hi-base+1));pad=set(range(first,last+1))
+        if offsets&used or pad&pins:raise ValueError("overlapping pinctrl ranges")
+        used|=offsets;pins|=pad
+        rows.append({"range_id":int(ident),"gpio_offset_first":lo-base,"gpio_offset_last":hi-base,
+                     "controller_pin_first":first,"controller_pin_last":last})
+    return rows
+
+
+def pinctrl_read(path: Path, allow_privileged: bool=False) -> str:
+    try:
+        return read_bytes(path,1024*1024).decode("utf-8","replace")
+    except PermissionError:
+        if not allow_privileged:raise
+    if not re.fullmatch(r"/sys/kernel/debug/pinctrl/[A-Za-z0-9_.:-]{1,128}/(?:gpio-ranges|pinmux-pins)",str(path)):
+        raise ValueError("privileged pinctrl read outside admitted path")
+    # Only bounded metadata reads; no shell, device state change, elevated project code.
+    program="import sys; f=open(sys.argv[1],'rb'); b=f.read(1048577); f.close(); sys.exit(3) if len(b)>1048576 else sys.stdout.buffer.write(b)"
+    r=subprocess.run(["/usr/bin/sudo","-n","--","/usr/bin/python3","-I","-B","-c",program,str(path)],
+                     capture_output=True,timeout=10,check=False,shell=False,
+                     env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C"})
+    if r.returncode or len(r.stdout)>1024*1024:raise PermissionError("pinctrl metadata denied")
+    return r.stdout.decode("utf-8","replace")
+
+
+def linux_pinctrl(sys: Path=Path("/sys"), allow_privileged: bool=False) -> dict:
+    """Read Linux pinctrl debugfs metadata correlated to legacy sysfs chip identity."""
+    import platform
+    if platform.system()!="Linux" and sys==Path("/sys"):raise ValueError("Linux only")
+    gpio=sys/"class/gpio"
+    if not gpio.is_dir():return {"status":"unavailable","controllers":[],"reason":"GPIO class unavailable"}
+    controllers=[];errors=[]
+    inventory=linux_gpio_inventory(sys)
+    chips=inventory["controllers"]
+    entries=sorted(p for p in gpio.iterdir() if re.fullmatch(r"gpiochip[0-9]+",p.name))
+    for p in entries[:128]:
+        try:
+            label=read_bytes(p/"label",256).decode("ascii").strip()
+            base=int(read_bytes(p/"base",64));count=int(read_bytes(p/"ngpio",64))
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",label) or not 0<=base<2**31 or not 1<=count<=4096:
+                raise ValueError("invalid GPIO class metadata")
+            parent=(p/"device").resolve(strict=True)
+            if not parent.is_relative_to(sys.resolve()):raise ValueError("GPIO parent outside sysfs")
+            matching=[x for x in chips if (sys/x["sysfs_path"]).parent.resolve()==parent]
+            if len(matching)!=1:raise ValueError("ambiguous modern GPIO chip identity")
+            # Controller label alone is not enough: require matching kernel parent name.
+            if parent.name!=label:raise ValueError("pinctrl controller identity not established")
+            folder=sys/"kernel/debug/pinctrl"/label
+            row={"chip":matching[0]["key"],"firmware_path":matching[0]["firmware_path"],
+                 "label":label,"legacy_gpio_base":base,"line_count":count,
+                 "ranges":[],"mapping_status":"unavailable","board_wiring_proven":False}
+            try:
+                raw=pinctrl_read(folder/"gpio-ranges",allow_privileged)
+                ranges=parse_pinctrl_ranges(raw,label,base,count)
+                named={}
+                pin_names=pinctrl_read(folder/"pinmux-pins",allow_privileged)
+                for line in pin_names.splitlines():
+                    m=re.match(r"^pin (\d+) \(([^)\r\n]{1,128})\):",line)
+                    if m:
+                        pin=int(m.group(1))
+                        if pin in named:raise ValueError("duplicate pin identity")
+                        named[pin]=m.group(2)
+                mapping=[]
+                for r in ranges:
+                    for i in range(r["gpio_offset_last"]-r["gpio_offset_first"]+1):
+                        pin=r["controller_pin_first"]+i
+                        mapping.append({"gpio_offset":r["gpio_offset_first"]+i,
+                                        "controller_pin":pin,"pin_name":named.get(pin)})
+                row.update(ranges=ranges,mappings=mapping,mapped_count=len(mapping),
+                           unmapped_offsets=sorted(set(range(count))-{x["gpio_offset"] for x in mapping}),
+                           mapping_status="observed" if mapping and all(x["pin_name"] for x in mapping) else "partial")
+            except (OSError,ValueError,subprocess.TimeoutExpired) as exc:
+                row["mapping_reason"]=type(exc).__name__
+            controllers.append(row)
+        except (OSError,ValueError,RuntimeError) as exc:errors.append({"key":p.name,"reason":type(exc).__name__})
+    return {"status":"partial" if errors or len(entries)>128 or any(x["mapping_status"]!="observed" for x in controllers)
+            else "observed" if controllers else "empty_observation","controllers":controllers,"errors":errors,
+            "scope":"kernel GPIO line-offset to pinctrl pad index/name; debugfs formats are driver-specific, not a physical board wiring proof",
+            "physical_pin_routing_proven":False,"privileged_reads_requested":allow_privileged}
+
+
 def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = False) -> dict:
     methods = {}
     if system == "Windows":
@@ -312,6 +556,9 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
                    "smbios_memory": lambda: parse_memory_table(linux_firmware_bytes(sys/"firmware/dmi/tables/DMI", allow_privileged)),
                    "bus_graph": lambda: linux_bus_graph(sys),
                    "allocated_resources": lambda: linux_resources(sys),
+                   "irq_descriptors": lambda: linux_irq_map(sys),
+                   "gpio_controllers": lambda: linux_gpio_inventory(sys),
+                   "pinctrl": lambda: linux_pinctrl(sys),
                    "uefi_boot": lambda: linux_uefi(sys),
                    "direct_spd": lambda: linux_spd(sys),
                    "hwmon": lambda: linux_sensors(sys),
@@ -326,6 +573,15 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
             result[name] = {"status": status, "data": value}
         except (OSError, ValueError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as exc:
             result[name] = {"status": "unavailable", "reason": type(exc).__name__, "data": None}
+    if system=="Linux":
+        allocation=result.get("allocated_resources",{}).get("data") or {}
+        irqs=result.get("irq_descriptors",{}).get("data") or {}
+        try:
+            joined=correlate_irq_resources(allocation,irqs)
+            status="partial" if joined["unresolved_count"] or any(result.get(k,{}).get("status")!="observed" for k in ("allocated_resources","irq_descriptors")) else "observed"
+            result["irq_resource_correlation"]={"status":status,"data":joined}
+        except (ValueError,KeyError,TypeError):
+            result["irq_resource_correlation"]={"status":"unavailable","data":None}
     if system=="Windows":
         result["direct_spd"]={"status":"unavailable","data":{"modules":[],
             "reason":"no admitted native direct SPD provider; SMBIOS is not SPD",

@@ -128,6 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
     refresh.add_argument("--output", type=Path, required=True)
     refresh.add_argument("--before", type=Path)
 
+    pins = subparsers.add_parser("host-pinctrl", help="Read Linux pinctrl controller metadata")
+    pins.add_argument("--output", type=Path, required=True)
+    pins.add_argument("--allow-privileged-pinctrl-reads", action="store_true", help="Explicitly allow bounded sudo -n metadata reads only")
+
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
 
@@ -219,6 +223,28 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": type(exc).__name__, "scope": "host evidence validation"}))
             return 2
         print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if args.command == "host-pinctrl":
+        from .host_detail import linux_pinctrl
+        from .host_evidence import hash_value, source_generation, instance_identity
+        import platform
+        from datetime import datetime, timezone
+        try:
+            if platform.system()!="Linux" or args.output.exists():
+                raise ValueError("Linux only; new output path required")
+            body={"schema":"ttg.xray.host-pinctrl.v1","system":"Linux",
+                  "source_generation":source_generation(),"os_instance_sha256":instance_identity("Linux"),
+                  "observed_at":datetime.now(timezone.utc).isoformat(),
+                  "data":linux_pinctrl(allow_privileged=args.allow_privileged_pinctrl_reads),
+                  "write_allowed":False,"signed":False}
+            body["evidence_sha256"]=hash_value(body)
+            with args.output.open("x",encoding="utf-8") as stream:json.dump(body,stream,indent=2,sort_keys=True)
+            print(json.dumps({"status":body["data"]["status"],"controllers":len(body["data"]["controllers"]),
+                              "evidence_sha256":body["evidence_sha256"]}))
+        except (OSError,ValueError) as exc:
+            print(json.dumps({"error":type(exc).__name__,"scope":"Linux pinctrl metadata"}))
+            return 2
         return 0
 
     if args.command == "host-refresh":

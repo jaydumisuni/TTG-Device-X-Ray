@@ -80,3 +80,47 @@ def test_privileged_reader_refuses_other_paths(monkeypatch):
         h.linux_firmware_bytes(Path("/sys/firmware/dmi/tables/DMI"))
     with pytest.raises(ValueError):
         h.linux_firmware_bytes(Path("/etc/shadow"), True)
+
+
+def test_linux_irq_join_preserves_controller_local_identity(tmp_path):
+    from ttg_device_xray.host_detail import linux_irq_map,correlate_irq_resources
+    p=tmp_path/"kernel/irq/16";p.mkdir(parents=True)
+    for k,v in {"hwirq":"3","chip_name":"GIC","name":"edge","type":"edge","wakeup":"disabled","actions":"x,y"}.items():
+        (p/k).write_text(v)
+    data=linux_irq_map(tmp_path)
+    assert data["status"]=="observed" and data["rows"][0]["hwirq"]==3
+    result=correlate_irq_resources({"rows":[{"key":"pci","irq":16,"msi_irqs":[17]},{"key":"noirq","irq":0}]},data)
+    assert len(result["rows"])==2 and result["unresolved_count"]==1
+    assert result["rows"][0]["descriptor"]["chip_name"]=="GIC"
+    assert not result["physical_pin_routing_proven"]
+    (p/"hwirq").unlink()
+    assert linux_irq_map(tmp_path)["status"]=="partial"
+
+def test_gpio_metadata_decoder_does_not_infer_values():
+    from ttg_device_xray.host_detail import decode_gpio_line_info
+    raw=bytearray(256)
+    struct.pack_into("=32s32sIIQ",raw,0,b"line",b"driver",7,0,5)
+    r=decode_gpio_line_info(bytes(raw),7)
+    assert r["used"] and r["input"] and not r["output"] and not r["line_value_read"]
+    assert not r["physical_pin_proven"]
+    with pytest.raises(ValueError):decode_gpio_line_info(bytes(raw),8)
+
+def test_gpio_sysfs_inventory_partial(tmp_path):
+    from ttg_device_xray.host_detail import linux_gpio_inventory
+    p=tmp_path/"bus/gpio/devices/gpiochip0";(p/"firmware_node").mkdir(parents=True)
+    (p/"dev").write_text("254:0")
+    (p/"firmware_node/path").write_text(r"\_SB_.PCI0.GPI0")
+    r=linux_gpio_inventory(tmp_path)
+    assert r["status"]=="partial"
+    assert r["controllers"][0]["firmware_path"]==r"\_SB_.PCI0.GPI0"
+    assert r["controllers"][0]["line_inventory_status"]=="unavailable"
+
+
+def test_pinctrl_ranges_preserve_holes_and_identity():
+    from ttg_device_xray.host_detail import parse_pinctrl_ranges
+    text="GPIO ranges handled:\n0: INT3450:00 GPIOS [512 - 536] PINS [0 - 24]\n32: INT3450:00 GPIOS [544 - 569] PINS [25 - 50]"
+    rows=parse_pinctrl_ranges(text,"INT3450:00",512,364)
+    assert rows[0]["gpio_offset_last"]==24 and rows[1]["gpio_offset_first"]==32
+    with pytest.raises(ValueError):parse_pinctrl_ranges(text,"OTHER",512,364)
+    with pytest.raises(ValueError):parse_pinctrl_ranges(text+"\n33: INT3450:00 GPIOS [545 - 546] PINS [100 - 101]","INT3450:00",512,364)
+    with pytest.raises(ValueError):parse_pinctrl_ranges(text,"INT3450:00",512,30)

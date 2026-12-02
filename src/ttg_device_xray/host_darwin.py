@@ -99,6 +99,50 @@ def decode_pci_registry(value: Any) -> dict:
             "missing_identity":sum(x["vendor_id"] is None or x["device_id"] is None for x in rows)}
 
 
+HID_FIELDS=frozenset({"VendorID","ProductID","PrimaryUsagePage","PrimaryUsage","Transport",
+                      "Product","Manufacturer","IORegistryEntryName","IOClass","CFBundleIdentifier"})
+APFS_FIELDS=frozenset({"Containers","ContainerReference","CapacityCeiling","CapacityFree",
+                       "PhysicalStores","Volumes","DeviceIdentifier","Size","CapacityInUse",
+                       "Roles","FileVault","Encrypted","Locked","Fusion"})
+
+
+def decode_loaded_kexts(text: str) -> dict:
+    """Do not export kernel addresses, UUIDs or dependency indices."""
+    rows=[];unknown=0
+    for line in text.splitlines():
+        if not line.strip():continue
+        match=re.search(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,})\s+\(([^()\r\n]{1,80})\)",line)
+        if not match:
+            unknown+=1;continue
+        identifier,version=match.groups()
+        rows.append({"bundle_identifier":identifier,"version":version.strip()})
+        if len(rows)>4096:raise ValueError("loaded kext count bound")
+    return {"loaded":rows,"unparsed_rows":unknown,
+            "scope":"loaded kernel extension inventory, not per-device driver binding or functionality"}
+
+
+def decode_acpi_registry(value: Any) -> dict:
+    """Only OS-visible ACPI-plane names, parent paths and selected class identities."""
+    if not isinstance(value,list):raise ValueError("unexpected ACPI registry root")
+    rows=[]
+    def walk(node,parent,depth):
+        if depth>32 or len(rows)>=4096 or not isinstance(node,dict):
+            raise ValueError("ACPI registry structure bound")
+        name=node.get("IORegistryEntryName")
+        if not isinstance(name,str) or not name or len(name)>160 or "/" in name:
+            raise ValueError("invalid registry entry name")
+        path=parent+"/"+name
+        rid=node.get("IORegistryEntryID")
+        rows.append({"path":path,"parent":parent or None,
+            "registry_id":sha256(("darwin-registry-id:"+str(rid)).encode()).hexdigest() if type(rid) is int else None,
+            "name":name,"class":node.get("IOObjectClass") if isinstance(node.get("IOObjectClass"),str) else None,
+            "firmware_namespace_path_proven":False})
+        children=node.get("IORegistryEntryChildren",[])
+        if not isinstance(children,list):raise ValueError("invalid registry children")
+        for c in children:walk(c,path,depth+1)
+    for node in value:walk(node,"",0)
+    return {"nodes":rows,"scope":"IOACPIPlane registry hierarchy, not complete AML namespace"}
+
 def collect(runner: Runner) -> dict:
     def cpu():
         keys=("hw.physicalcpu","hw.logicalcpu","hw.physicalcpu_max","hw.logicalcpu_max","hw.optional.arm64","machdep.cpu.brand_string")
@@ -123,10 +167,32 @@ def collect(runner: Runner) -> dict:
         if not isinstance(data,dict):
             raise ValueError("unexpected diskutil result")
         return obs("macOS diskutil list",allow(data,DISK_FIELDS),"partial",reason="OS-visible storage; APFS inner volumes require separate verification")
+    def hid():
+        data=query(runner,["/usr/sbin/ioreg","-a","-r","-c","IOHIDDevice","-d","1"],"plist")
+        if not isinstance(data,list):raise ValueError("unexpected HID inventory")
+        return obs("macOS IORegistry IOHIDDevice",allow(data,HID_FIELDS),"observed" if data else "empty_observation")
+    def acpi_registry():
+        data=query(runner,["/usr/sbin/ioreg","-a","-p","IOACPIPlane","-d","32"],"plist",30)
+        decoded=decode_acpi_registry(data)
+        return obs("macOS IORegistry IOACPIPlane",decoded,"partial",reason="OS registry plane is not firmware table extraction")
+    def apfs():
+        data=query(runner,["/usr/sbin/diskutil","apfs","list","-plist"],"plist",30)
+        if not isinstance(data,dict) or not isinstance(data.get("Containers"),list):
+            raise ValueError("unexpected APFS inventory")
+        return obs("macOS diskutil apfs list",allow(data,APFS_FIELDS),"observed" if data["Containers"] else "empty_observation")
+    def drivers():
+        for cmd in (["/usr/bin/kmutil","showloaded","--list-only"],["/usr/sbin/kextstat","-l"]):
+            try:
+                d=decode_loaded_kexts(query(runner,cmd,"text",30))
+                if d["loaded"]:
+                    return obs("macOS "+cmd[0],d,"partial" if d["unparsed_rows"] else "observed")
+            except (OSError,ValueError):pass
+        raise ValueError("loaded kernel extension list unavailable")
     methods={"cpu":cpu,"board_bios":lambda:profiler(runner,"SPHardwareDataType"),
              "memory":lambda:profiler(runner,"SPMemoryDataType"),
              "display":lambda:profiler(runner,"SPDisplaysDataType"),
              "pci_pnp":pci,"battery":battery,"storage":storage,
+             "hid":hid,"acpi_registry":acpi_registry,"apfs":apfs,"drivers":drivers,
              "sleep":lambda:obs("macOS pmset capabilities",query(runner,["/usr/bin/pmset","-g","cap"],"text"),"partial"),
              "os_version":lambda:obs("macOS sw_vers",{
                  k:query(runner,["/usr/bin/sw_vers",flag],"text")[:128]
@@ -137,6 +203,6 @@ def collect(runner: Runner) -> dict:
             sections[name]=fn()
         except (OSError,ValueError,TypeError,plistlib.InvalidFileException):
             sections[name]=obs("macOS native collector "+name,None,"unavailable",reason="native query unavailable or invalid")
-    for name in ("thermal","uefi","acpi","resources","drivers"):
+    for name in ("thermal","uefi","acpi","resources"):
         sections[name]=obs("macOS "+name,None,"unavailable",reason="native evidence adapter not yet qualified")
     return sections
