@@ -307,14 +307,15 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
     if system == "Windows":
         methods = {"core_topology": windows_cores, "smbios_memory": windows_memory}
     elif system == "Linux":
-        from .host_firmware import linux_uefi, linux_spd, linux_sensors
+        from .host_firmware import linux_uefi, linux_spd, linux_sensors, linux_devicetree
         methods = {"core_topology": lambda: linux_cores(sys),
                    "smbios_memory": lambda: parse_memory_table(linux_firmware_bytes(sys/"firmware/dmi/tables/DMI", allow_privileged)),
                    "bus_graph": lambda: linux_bus_graph(sys),
                    "allocated_resources": lambda: linux_resources(sys),
                    "uefi_boot": lambda: linux_uefi(sys),
                    "direct_spd": lambda: linux_spd(sys),
-                   "hwmon": lambda: linux_sensors(sys)}
+                   "hwmon": lambda: linux_sensors(sys),
+                   "devicetree": lambda: linux_devicetree(sys)}
     result: dict[str, Any] = {}
     for name, fn in methods.items():
         try:
@@ -325,6 +326,28 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
             result[name] = {"status": status, "data": value}
         except (OSError, ValueError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as exc:
             result[name] = {"status": "unavailable", "reason": type(exc).__name__, "data": None}
+    if system=="Windows":
+        result["direct_spd"]={"status":"unavailable","data":{"modules":[],
+            "reason":"no admitted native direct SPD provider; SMBIOS is not SPD",
+            "physical_coverage_proven":False}}
+    if system in {"Windows","Linux"}:
+        memory=result.get("smbios_memory",{}).get("data") or {}
+        spd=result.get("direct_spd",{})
+        evidence=spd.get("data")
+        if isinstance(evidence,dict):
+            modules=memory.get("modules",[])
+            populated=sum(x.get("populated") is True for x in modules)
+            unknown=sum(x.get("populated") is None for x in modules)
+            observed_count=len(evidence.get("modules",[]))
+            evidence["smbios_populated_slots"]=populated if modules else None
+            evidence["smbios_unknown_slots"]=unknown if modules else None
+            evidence["direct_spd_observed_count"]=observed_count
+            evidence["count_matches_known_populated_slots"]=bool(modules and not unknown and populated==observed_count)
+            evidence["physical_coverage_proven"]=False
+            if spd.get("status")=="observed" and (not evidence["count_matches_known_populated_slots"] or
+                 any(x.get("capacity_bytes") is None for x in evidence["modules"])):
+                spd["status"]="partial"
+                evidence["status"]="partial"
     from .host_live import capture as capture_live
     result.update(capture_live(system, sys))
     return result

@@ -124,6 +124,33 @@ def parse_ddr4_spd(data: bytes) -> dict:
             "serial_excluded":True,"scope":"kernel-bound DDR4 SPD; not an SMBIOS slot assignment"}
 
 
+def parse_ddr5_spd(data: bytes) -> dict:
+    """Conservative JEDEC DDR5 base-region decode; complex organizations remain unknown."""
+    if len(data)!=1024 or data[2]!=0x12:
+        raise ValueError("expected complete 1024-byte DDR5 SPD")
+    if binascii.crc_hqx(data[:510],0)!=int.from_bytes(data[510:512],"little"):
+        raise ValueError("DDR5 SPD base CRC mismatch")
+    density={1:4,2:8,3:12,4:16,5:24,6:32,7:48,8:64}.get(data[4]&31)
+    width={0:4,1:8,2:16,3:32}.get((data[6]>>5)&7)
+    bus={0:8,1:16,2:32,3:64}.get(data[235]&7)
+    subchannels={0:1,1:2}.get((data[235]>>5)&7)
+    ranks=((data[234]>>3)&7)+1
+    symmetric=not bool(data[234]&64)
+    single_die=not bool(data[4]&224)
+    secondary_absent=(data[8]&31)==0
+    module_type=data[3]&15
+    supported=(data[1]>>4==1 and module_type in (2,3) and symmetric and single_die and secondary_absent
+               and density and width and bus and subchannels and bus>=width and bus%width==0)
+    capacity=density*1024**3//8*(bus//width)*subchannels*ranks if supported else None
+    part=data[521:551]
+    part_number=part.decode("ascii").strip() if all(32<=x<=126 for x in part) else None
+    return {"memory_type":"DDR5","spd_revision":f"{data[1]>>4}.{data[1]&15}",
+            "base_crc_verified":True,"capacity_bytes":capacity,"ranks":ranks,
+            "device_width_bits":width,"primary_bus_width_bits":bus,"subchannels":subchannels,
+            "symmetric":symmetric,"single_die":single_die,"module_type_code":module_type,
+            "part_number":part_number or None,"part_number_crc_covered":False,
+            "serial_excluded":True,"scope":"kernel-bound DDR5 SPD; capacity decoded only for supported symmetric single-die UDIMM/SODIMM"}
+
 def linux_spd(sys: Path) -> dict:
     root=sys/"bus/i2c/devices"
     if not root.is_dir():
@@ -134,19 +161,24 @@ def linux_spd(sys: Path) -> dict:
         # The existing kernel driver is the sole authority for the type;
         # never bind a driver, open /dev/i2c, or probe arbitrary addresses.
         driver=entry/"driver"
-        if not driver.is_symlink() or driver.resolve().name!="ee1004":
+        if not driver.is_symlink():
+            continue
+        name=driver.resolve().name
+        if name not in {"ee1004","spd5118"}:
             continue
         try:
             if not (entry.resolve().is_relative_to(sys.resolve())):
                 raise ValueError("unexpected sysfs path")
-            item=parse_ddr4_spd(read_bytes(entry/"eeprom",512))
+            item=(parse_ddr4_spd(read_bytes(entry/"eeprom",512)) if name=="ee1004"
+                  else parse_ddr5_spd(read_bytes(entry/"eeprom",1024)))
+            item["kernel_driver"]=name
             item["i2c_device"]=entry.name
             rows.append(item)
         except (OSError,ValueError):
             errors.append(entry.name+": denied or invalid")
     return {"status":"partial" if errors or len(entries)>512 else "observed" if rows else "unavailable",
-            "modules":rows,"errors":errors,"supported_driver":"ee1004",
-            "scope":"currently kernel-bound DDR4 SPD devices only; missing modules not inferred"}
+            "modules":rows,"errors":errors,"supported_drivers":["ee1004","spd5118"],
+            "scope":"currently kernel-bound DDR4/DDR5 SPD devices only; missing modules not inferred"}
 
 
 def linux_sensors(sys: Path) -> dict:
@@ -176,3 +208,220 @@ def linux_sensors(sys: Path) -> dict:
                 errors.append(entry.name+"/"+path.name)
     return {"status":"partial" if errors else "observed" if rows else "unavailable",
             "sensors":rows,"errors":errors,"scope":"OS hwmon readings, not independent physical sensor calibration"}
+
+# Devicetree hardware description. No chosen node, serials, MACs or opaque
+# private properties enter the report. Values remain bus/controller relative.
+_DT_PROPS = frozenset({"model","compatible","device_type","status","reg","#address-cells",
+    "#size-cells","phandle","linux,phandle","interrupt-parent","interrupts","interrupts-extended",
+    "#interrupt-cells","interrupt-controller","interrupt-map","interrupt-map-mask","ranges",
+    "gpio-controller","#gpio-cells","gpios","interrupt-names"})
+_DT_LIMIT = 4*1024*1024
+_DT_NODES = 4096
+_DT_PROP_MAX = 65536
+
+
+def _dt_node_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9,._+@-]{1,128}",name)) and name not in {".",".."}
+
+
+def _dt_admit(path: str) -> bool:
+    return path not in {"/chosen","/aliases","/__symbols__","/__fixups__","/__local_fixups__"} and not path.startswith(("/chosen/","/aliases/","/__symbols__/","/__fixups__/","/__local_fixups__/"))
+
+
+def parse_fdt(raw: bytes) -> dict[str,dict[str,bytes]]:
+    """Bounded FDT v17+ structural decoder for offline evidence."""
+    if not 40<=len(raw)<=_DT_LIMIT:
+        raise ValueError("FDT size outside bound")
+    magic,total,so,st,rv,version,compat,boot,szstr,szstruct=struct.unpack_from(">10I",raw)
+    if magic!=0xd00dfeed or total>len(raw) or total<40 or version<17 or compat>17 or compat>version:
+        raise ValueError("invalid FDT header")
+    if (so<40 or so%4 or st<40 or rv<40 or rv%8 or rv+16>total or
+        so+szstruct>total or st+szstr>total or
+        not (so+szstruct<=st or st+szstr<=so)):
+        raise ValueError("invalid FDT block bounds")
+    # Reserve-map entries are not exported; check for a bounded terminator.
+    p=rv
+    while p+16<=min(so,st,total):
+        a,n=struct.unpack_from(">QQ",raw,p);p+=16
+        if not a and not n:break
+    else:raise ValueError("unterminated reserve map")
+    strings=raw[st:st+szstr]
+    end=so+szstruct
+    pos=so
+    stack=[]
+    nodes={}
+    seen=set()
+    ended=False
+    def text(data: bytes,start: int,limit: int) -> tuple[str,int]:
+        stop=data.find(b"\0",start,limit)
+        if stop<0 or stop-start>256:
+            raise ValueError("unterminated FDT name")
+        return data[start:stop].decode("ascii"),stop+1
+    while pos+4<=end:
+        tag=struct.unpack_from(">I",raw,pos)[0];pos+=4
+        if tag==1:
+            name,pos=text(raw,pos,end)
+            pos=(pos+3)&~3
+            if (not stack and (name or seen)) or (stack and not _dt_node_name(name)):
+                raise ValueError("invalid FDT node name")
+            stack.append(name)
+            if len(stack)>64 or len(seen)>=_DT_NODES:raise ValueError("FDT node bound")
+            path="/"+"/".join(stack[1:])
+            if path in seen:raise ValueError("duplicate FDT path")
+            seen.add(path)
+            if _dt_admit(path):nodes[path]={}
+        elif tag==2:
+            if not stack:raise ValueError("FDT end-node without node")
+            stack.pop()
+        elif tag==3:
+            if not stack or pos+8>end:raise ValueError("invalid FDT property")
+            size,offset=struct.unpack_from(">II",raw,pos);pos+=8
+            if size>_DT_PROP_MAX or pos+size>end or offset>=len(strings):
+                raise ValueError("FDT property bound")
+            name,_=text(strings,offset,len(strings))
+            path="/"+"/".join(stack[1:])
+            if path in nodes and (name in _DT_PROPS or name.endswith("-gpios")):
+                if name in nodes[path]:raise ValueError("duplicate FDT property")
+                nodes[path][name]=raw[pos:pos+size]
+            pos=(pos+size+3)&~3
+        elif tag==4:
+            continue
+        elif tag==9:
+            if stack or "/" not in nodes:raise ValueError("invalid FDT end")
+            ended=True;break
+        else:raise ValueError("unknown FDT token")
+    if not ended:raise ValueError("FDT end missing")
+    return nodes
+
+
+def summarize_devicetree(nodes: dict[str,dict[str,bytes]]) -> dict:
+    """Decode controller-relative interrupt/GPIO references, without inventing IRQs."""
+    if "/" not in nodes or len(nodes)>_DT_NODES:raise ValueError("invalid tree")
+    errors=[]
+    def cells(data):
+        if len(data)%4 or len(data)>_DT_PROP_MAX:raise ValueError("invalid cell array")
+        return list(struct.unpack(">"+str(len(data)//4)+"I",data))
+    def single(p,k,default=None):
+        if k not in p:return default
+        v=cells(p[k])
+        if len(v)!=1:raise ValueError("expected single cell")
+        return v[0]
+    def strings(data):
+        if not data.endswith(b"\0"):raise ValueError("unterminated DT string")
+        return [v.decode("ascii","replace")[:256] for v in data[:-1].split(b"\0")][:64]
+    def parent(path):
+        return path.rsplit("/",1)[0] or "/"
+    handles={}
+    for path,p in nodes.items():
+        try:
+            a,b=single(p,"phandle"),single(p,"linux,phandle")
+            if a is not None and b is not None and a!=b:raise ValueError("conflicting phandle")
+            h=a if a is not None else b
+            if h is not None:
+                if h in (0,0xffffffff) or h in handles:raise ValueError("duplicate or reserved phandle")
+                handles[h]=path
+        except ValueError as e:errors.append({"path":path,"property":"phandle","reason":str(e)})
+    if errors:
+        # Ambiguous phandle namespace cannot establish trustworthy references.
+        handles={}
+    def resolve(h):
+        if h not in handles:raise ValueError("unknown controller phandle")
+        return handles[h]
+    def count(path,k):
+        n=single(nodes[path],k)
+        if n is None or not 1<=n<=16:raise ValueError("controller cell count unavailable or unsupported")
+        return n
+    def controller(path):
+        seen=set()
+        while path not in seen:
+            seen.add(path);p=nodes[path]
+            h=single(p,"interrupt-parent")
+            if h is not None:path=resolve(h)
+            elif path=="/":break
+            else:path=parent(path)
+            if path not in nodes:break
+            if "#interrupt-cells" in nodes[path]:return path
+        raise ValueError("interrupt parent unresolved")
+    def refs(data,cellname,marked,empty_gpio=False):
+        v=cells(data);out=[];i=0
+        while i<len(v):
+            h=v[i];i+=1
+            if empty_gpio and h==0:
+                out.append({"status":"empty_gpio_specifier"});continue
+            path=resolve(h);n=count(path,cellname)
+            if i+n>len(v):raise ValueError("truncated controller specifier")
+            out.append({"controller_path":path,"cells":v[i:i+n],
+                        "controller_declared":marked in nodes[path],
+                        "nexus_translation_required":"interrupt-map" in nodes[path],
+                        "physical_mapping_proven":False})
+            i+=n
+        return out
+    rows=[]
+    for path,p in sorted(nodes.items()):
+        row={"path":path,"parent":parent(path) if path!="/" else None,
+             "compatible":[],"status":"okay","reg":[],"interrupts":[],"gpio_refs":{},
+             "interrupt_controller":"interrupt-controller" in p,
+             "gpio_controller":"gpio-controller" in p,
+             "interrupt_nexus":"interrupt-map" in p,"address_translation_proven":False}
+        def capture(k,fn):
+            try:fn()
+            except (ValueError,KeyError) as e:errors.append({"path":path,"property":k,"reason":str(e)})
+        for prop in ("model","compatible","device_type","status"):
+            if prop in p:
+                capture(prop,lambda prop=prop:row.update({prop:strings(p[prop]) if prop=="compatible" else strings(p[prop])[0]}))
+        if path!="/" and "reg" in p:
+            def reg():
+                par=nodes[parent(path)];a=single(par,"#address-cells",2);s=single(par,"#size-cells",1)
+                if not (0<=a<=4 and 0<=s<=4 and a+s):raise ValueError("unsupported reg width")
+                v=cells(p["reg"])
+                if len(v)%(a+s):raise ValueError("truncated reg tuple")
+                row["reg"]=[{"address_cells":v[i:i+a],"size_cells":v[i+a:i+a+s]}
+                            for i in range(0,len(v),a+s)]
+            capture("reg",reg)
+        if "interrupts-extended" in p:
+            capture("interrupts-extended",lambda:row.update(interrupts=refs(p["interrupts-extended"],"#interrupt-cells","interrupt-controller")))
+        elif "interrupts" in p:
+            def irq():
+                target=controller(path);n=count(target,"#interrupt-cells");v=cells(p["interrupts"])
+                if len(v)%n:raise ValueError("truncated interrupt specifier")
+                row["interrupts"]=[{"controller_path":target,"cells":v[i:i+n],
+                    "controller_declared":"interrupt-controller" in nodes[target],
+                    "nexus_translation_required":"interrupt-map" in nodes[target],
+                    "physical_mapping_proven":False} for i in range(0,len(v),n)]
+            capture("interrupts",irq)
+        for k in p:
+            if k=="gpios" or k.endswith("-gpios"):
+                capture(k,lambda k=k:row["gpio_refs"].update({k:refs(p[k],"#gpio-cells","gpio-controller",True)}))
+        rows.append(row)
+    return {"status":"partial" if errors else "observed","nodes":rows,"errors":errors,
+            "scope":"firmware-declared Devicetree topology and controller-relative specifiers; no interrupt-map or physical address translation asserted",
+            "physical_interrupt_mapping_proven":False,"private_properties_excluded":True}
+
+
+def linux_devicetree(sys: Path) -> dict:
+    # Linux documents /proc/device-tree as the stable ABI link.
+    root=Path("/proc/device-tree") if sys==Path("/sys") else sys/"firmware/devicetree/base"
+    if not root.is_dir():
+        return {"status":"unavailable","nodes":[],"reason":"active Devicetree interface absent"}
+    base=root.resolve()
+    nodes={};total=0;count=0
+    import os
+    for folder,dirs,files in os.walk(base,followlinks=False):
+        d=Path(folder);path="/"+d.relative_to(base).as_posix() if d!=base else "/"
+        if not _dt_admit(path):
+            dirs[:]=[];continue
+        dirs[:]=sorted(x for x in dirs if _dt_node_name(x) and not (d/x).is_symlink())
+        count+=1
+        if count>_DT_NODES or path.count("/")>64:raise ValueError("active tree node bound")
+        props={}
+        for name in sorted(files):
+            if name not in _DT_PROPS and not name.endswith("-gpios"):continue
+            f=d/name
+            if f.is_symlink() or not f.is_file():raise ValueError("unexpected DT property interface")
+            b=read_bytes(f,_DT_PROP_MAX);total+=len(b)
+            if total>_DT_LIMIT:raise ValueError("active tree property bound")
+            props[name]=b
+        nodes[path]=props
+    result=summarize_devicetree(nodes)
+    result["source"]="Linux /proc/device-tree active firmware description"
+    return result

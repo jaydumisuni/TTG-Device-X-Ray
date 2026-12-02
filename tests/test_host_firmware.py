@@ -29,3 +29,72 @@ def test_ddr4_crc_and_size():
     b[4]^=1
     with pytest.raises(ValueError):
         parse_ddr4_spd(bytes(b))
+
+
+def _cells(*v):
+    return struct.pack(">"+str(len(v))+"I",*v)
+
+def test_dt_interrupt_and_gpio_controller_refs():
+    from ttg_device_xray.host_firmware import summarize_devicetree
+    nodes={"/":{"#address-cells":_cells(2),"#size-cells":_cells(1),"interrupt-parent":_cells(7)},
+           "/gic":{"phandle":_cells(7),"#interrupt-cells":_cells(3),"interrupt-controller":b""},
+           "/gpio":{"phandle":_cells(8),"#gpio-cells":_cells(2),"gpio-controller":b""},
+           "/dev@1000":{"reg":_cells(0,4096,256),"interrupts":_cells(0,40,4),"reset-gpios":_cells(8,12,1)}}
+    r=summarize_devicetree(nodes)
+    assert r["status"]=="observed"
+    d=next(x for x in r["nodes"] if x["path"]=="/dev@1000")
+    assert d["reg"]==[{"address_cells":[0,4096],"size_cells":[256]}]
+    assert d["interrupts"][0]["controller_path"]=="/gic"
+    assert d["interrupts"][0]["cells"]==[0,40,4]
+    assert d["gpio_refs"]["reset-gpios"][0]["cells"]==[12,1]
+    assert not d["interrupts"][0]["physical_mapping_proven"]
+    nodes["/dev@1000"]["interrupts-extended"]=_cells(99,0,40,4)
+    r=summarize_devicetree(nodes)
+    assert r["status"]=="partial"
+    assert not next(x for x in r["nodes"] if x["path"]=="/dev@1000")["interrupts"]
+
+def test_dt_phandle_collision_never_resolves():
+    from ttg_device_xray.host_firmware import summarize_devicetree
+    r=summarize_devicetree({"/":{},"/a":{"phandle":_cells(1),"#interrupt-cells":_cells(1)},
+       "/b":{"phandle":_cells(1)},"/c":{"interrupts-extended":_cells(1,5)}})
+    assert r["status"]=="partial"
+    assert not next(x for x in r["nodes"] if x["path"]=="/c")["interrupts"]
+
+def test_fdt_bounds_and_private_property_exclusion():
+    from ttg_device_xray.host_firmware import parse_fdt
+    # minimal version-17 tree, including a private property that must not survive.
+    names=b"model\0serial-number\0"
+    def prop(off,value):
+        return _cells(3,len(value),off)+value+b"\0"*(-len(value)%4)
+    body=_cells(1)+b"\0"*4+prop(0,b"Test\0")+prop(6,b"PRIVATE\0")+_cells(2,9)
+    start=56;strings=start+len(body);total=strings+len(names)
+    raw=_cells(0xd00dfeed,total,start,strings,40,17,16,0,len(names),len(body))+b"\0"*16+body+names
+    assert parse_fdt(raw)=={"/":{"model":b"Test\0"}}
+    with pytest.raises(ValueError):parse_fdt(raw[:-1])
+
+def test_live_dt_adapter_uses_active_tree(tmp_path):
+    from ttg_device_xray.host_firmware import linux_devicetree
+    root=tmp_path/"firmware/devicetree/base"
+    root.mkdir(parents=True)
+    (root/"model").write_bytes(b"Board\0")
+    (root/"serial-number").write_bytes(b"PRIVATE\0")
+    (root/"chosen").mkdir()
+    (root/"chosen"/"bootargs").write_bytes(b"PRIVATE\0")
+    r=linux_devicetree(tmp_path)
+    assert r["status"]=="observed" and r["nodes"][0]["model"]=="Board"
+    assert "PRIVATE" not in str(r)
+
+def test_ddr5_crc_conservative_capacity_and_private_fields():
+    from ttg_device_xray.host_firmware import parse_ddr5_spd
+    b=bytearray(1024);b[1]=0x10;b[2]=0x12;b[3]=3;b[4]=4;b[6]=0x20
+    b[235]=0x22 # 2 subchannels, each 32-bit
+    b[517:521]=b"TEST";b[521:551]=b"DDR5 PART".ljust(30,b" ")
+    b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
+    r=parse_ddr5_spd(bytes(b))
+    assert r["capacity_bytes"]==16*1024**3 and r["part_number"]=="DDR5 PART"
+    assert not r["part_number_crc_covered"] and "TEST" not in str(r)
+    b[234]=0x40
+    b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
+    assert parse_ddr5_spd(bytes(b))["capacity_bytes"] is None
+    b[4]^=1
+    with pytest.raises(ValueError):parse_ddr5_spd(bytes(b))
