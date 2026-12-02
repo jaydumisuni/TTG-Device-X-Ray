@@ -308,6 +308,19 @@ def windows_pnp() -> dict:
         row["name"] = row["name"] or row["description"]
         row["property_errors"] = errors
         row["property_count"] = len(props) - len(errors)
+        # Read the optional binary CM_POWER_DATA property separately.
+        from .host_live import parse_cm_power_data
+        power_key=key(guid,32)
+        size,kind=ulong(len(buffer)),ulong()
+        power_rc=dll.CM_Get_DevNode_PropertyW(node.value,ct.byref(power_key),ct.byref(kind),
+                                             buffer,ct.byref(size),0)
+        row["power_data"]=None
+        row["power_data_result_code"]=int(power_rc)
+        if not power_rc and kind.value==0x1003 and size.value<=len(buffer):
+            try:
+                row["power_data"]=parse_cm_power_data(bytes(buffer[:size.value]))
+            except ValueError:
+                row["power_data_result_code"]=-1
         parent = ulong()
         rc = dll.CM_Get_Parent(ct.byref(parent), node.value, 0)
         parent_buf = ct.create_unicode_buffer(4096)
@@ -427,7 +440,7 @@ def linux_acpi(sys: Path, archive: Path | None = None, allow_privileged: bool = 
 
 
 def linux_sections(runner: Runner, sys: Path = Path("/sys"), proc: Path = Path("/proc"),
-                   archive: Path | None = None, allow_privileged: bool = False) -> dict:
+                   archive: Path | None = None, allow_privileged: bool = False, include_acpi: bool = True) -> dict:
     dmi = sys / "class/dmi/id"
     cpu = read_text(proc / "cpuinfo", 1024 * 1024)
     rows = []
@@ -463,8 +476,9 @@ def linux_sections(runner: Runner, sys: Path = Path("/sys"), proc: Path = Path("
         "sleep": observed(str(sys / "power"), attributes(sys / "power", ("state", "mem_sleep")), "partial"),
         "uefi": observed(str(sys / "firmware/efi"), {"efi_sysfs_present": (sys / "firmware/efi").is_dir(),
                          "boot_entries": None}, "partial"),
-        "acpi": linux_acpi(sys, archive, allow_privileged),
     }
+    if include_acpi:
+        result["acpi"] = linux_acpi(sys, archive, allow_privileged)
     command = ["lsblk", "--json", "--bytes", "--output",
                "NAME,KNAME,TYPE,SIZE,FSTYPE,PTTYPE,PARTTYPE,PKNAME,MODEL,TRAN"]
     scan = runner.run(command, timeout=12)
@@ -501,9 +515,11 @@ def scan_host(runner: Runner | None = None, system: str | None = None,
         sections = {name: unavailable(system, "native host adapter not implemented") for name in SECTIONS}
     from .host_detail import capture
     from .host_evidence import source_generation, instance_identity, reconcile
+    from .host_live import normalize_telemetry
     detail = capture(system, allow_privileged=allow_privileged)
     body = {
         "detail": detail,
+        "normalized_telemetry": normalize_telemetry(system, sections, detail),
         "source_generation": source_generation(),
         "os_instance_sha256": instance_identity(system),
         "consistency": reconcile(system, sections, detail),

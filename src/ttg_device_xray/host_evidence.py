@@ -4,6 +4,7 @@ A hash is not a signature or an authenticity/authorization claim.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -26,7 +27,7 @@ def hash_value(value: object) -> str:
 
 def source_generation() -> dict:
     root = Path(__file__).resolve().parent
-    names = ("host_hardware.py", "host_detail.py", "host_evidence.py", "host_firmware.py", "host_darwin.py", "cli.py", "command.py")
+    names = ("host_hardware.py", "host_detail.py", "host_evidence.py", "host_firmware.py", "host_darwin.py", "host_checkpoint.py", "host_live.py", "host_acpi.py", "host_correlate.py", "host_refresh.py", "cli.py", "command.py")
     hashes = {name: sha256((root/name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for name in names}
     return {"files": hashes, "sha256": hash_value(hashes), "scope": "host scanner source files with LF-normalized line endings"}
 
@@ -83,8 +84,23 @@ def reconcile(system: str, sections: dict, detail: dict) -> dict:
         known = memory.get("modules",[])
         actual = memory.get("total_known_bytes") if known and all(x.get("size_known") for x in known) else None
         add("installed_memory_bytes", expected, actual, "CIM vs raw SMBIOS type 17; shared firmware origin")
+        power=det("system_power")
+        status=first(sec("battery")).get("Status",[])
+        if len(status)==1 and type(status[0].get("PowerOnline")) is bool:
+            add("ac_online",status[0]["PowerOnline"],power.get("ac_online"),
+                "CIM battery status versus Win32 system power status; not simultaneous")
+        display=det("display_paths")
         pnp = first(sec("pci_pnp"))
         drivers = first(sec("drivers"))
+        present_ids=[x.get("id") for x in pnp.get("devices",[])]
+        if present_ids:
+            add("present_device_instance_keys_unique",len(present_ids),len(set(present_ids)),
+                "exact instance keys; identical VID/PID do not imply identical endpoint")
+        for path in display.get("paths",[]):
+            for side in ("source_device_id","target_device_id"):
+                key=path.get(side)
+                add("display_path_"+side,True,(key in present_ids) if key and present_ids else None,
+                    "CCD adapter interface token versus Configuration Manager present devnodes")
         versions: dict[str,set] = {}
         for x in drivers.get("bindings",[]):
             if x.get("device_id") and x.get("version"):
@@ -104,6 +120,19 @@ def reconcile(system: str, sections: dict, detail: dict) -> dict:
         checks.append({"check":"direct_spd_slot_coverage","status":"unknown" if not populated or len(spd_rows)!=len(populated) else "agree",
                        "expected":len(populated) if memory else None,"actual":len(spd_rows),
                        "scope":"SPD count only; slot identity and memory compatibility not inferred"})
+        def module_key(x):
+            part=x.get("part_number")
+            size=x.get("capacity_bytes")
+            return (part.strip().upper(),size) if isinstance(part,str) and part.strip() and type(size) is int and size>0 else None
+        smbios_keys=Counter(k for x in populated if (k:=module_key(x)) is not None)
+        spd_keys=Counter(k for x in spd_rows if (k:=module_key(x)) is not None)
+        if spd_keys:
+            for key,n in spd_keys.items():
+                matching=smbios_keys.get(key,0)
+                checks.append({"check":"spd_module_evidence","status":"agree" if matching>=n else
+                               "conflict" if len(populated)==sum(smbios_keys.values()) else "unknown",
+                               "expected":matching,"actual":n,"part_number":key[0],"capacity_bytes":key[1],
+                               "scope":"part/capacity multiplicity; no physical slot assignment"})
         cpu = sec("cpu")
         add("logical_cpu_count", cpu.get("logical_count") if isinstance(cpu,dict) else None,
             topology.get("logical_count"), "/proc/cpuinfo vs online sysfs sibling topology")
@@ -145,8 +174,9 @@ def verify(report: dict, archive: Path | None = None) -> dict:
     if not isinstance(generation,dict) or not isinstance(generation.get("files"),dict):
         raise ValueError("missing source binding")
     hashes=generation["files"]
-    required={"host_hardware.py","host_detail.py","host_evidence.py","host_firmware.py","host_darwin.py","cli.py","command.py"}
-    if set(hashes)!=required or any(not isinstance(v,str) or not HEX.fullmatch(v) for v in hashes.values()):
+    required={"host_hardware.py","host_detail.py","host_evidence.py","host_firmware.py","host_darwin.py","host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py","cli.py","command.py"}
+    previous = required - {"host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py"}
+    if set(hashes) not in (required, previous, required-{"host_refresh.py"}, required-{"host_correlate.py","host_refresh.py"}, previous-{"host_darwin.py"}) or any(not isinstance(v,str) or not HEX.fullmatch(v) for v in hashes.values()):
         raise ValueError("invalid source file digests")
     if hash_value(hashes)!=generation.get("sha256"):
         raise ValueError("invalid source generation digest")
@@ -189,6 +219,8 @@ def verify(report: dict, archive: Path | None = None) -> dict:
 def compare(before: dict, after: dict) -> dict:
     verify(before)
     verify(after)
+    if any(x.get("checkpoint",{}).get("freshness")=="mixed_time" for x in (before,after)):
+        raise ValueError("mixed-time checkpoint reports cannot establish a fresh device diff")
     a,b=before.get("os_instance_sha256"),after.get("os_instance_sha256")
     if before.get("system") != after.get("system") or not isinstance(a,str) or not HEX.fullmatch(a) or a!=b:
         raise ValueError("snapshots do not bind to the same known OS instance")

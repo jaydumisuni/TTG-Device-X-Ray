@@ -103,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--acpi-dir", type=Path, help="New directory for validated definition table bytes")
     host.add_argument("--allow-privileged-firmware-reads", action="store_true",
                       help="Linux only: explicitly permit bounded sudo -n firmware reads if denied")
+    host.add_argument("--checkpoint-dir", type=Path, help="Local immutable phase journal; archives live inside it")
+    host.add_argument("--resume", action="store_true", help="Resume a same-instance, same-boot, same-source journal")
 
     verify = subparsers.add_parser("host-verify", help="Verify local host report and optional ACPI archive integrity")
     verify.add_argument("report", type=Path)
@@ -110,6 +112,21 @@ def build_parser() -> argparse.ArgumentParser:
     compare_host = subparsers.add_parser("host-compare", help="Compare two verified snapshots of the same OS instance")
     compare_host.add_argument("before", type=Path)
     compare_host.add_argument("after", type=Path)
+
+    acpi = subparsers.add_parser("host-acpi-analyze", help="Offline static ACPI namespace and resource index")
+    acpi.add_argument("--acpi-dir", type=Path, required=True)
+    acpi.add_argument("--output-dir", type=Path, required=True)
+    acpi.add_argument("--decoder", type=Path, required=True, help="Locally reviewed ACPICA iASL binary")
+    acpi.add_argument("--decoder-sha256", required=True)
+
+    correlate = subparsers.add_parser("host-acpi-correlate", help="Join native host and static ACPI evidence")
+    correlate.add_argument("host_report", type=Path)
+    correlate.add_argument("static_index", type=Path)
+    correlate.add_argument("--output", type=Path, required=True)
+
+    refresh = subparsers.add_parser("host-refresh", help="Fresh OS bus snapshot with optional same-boot comparison")
+    refresh.add_argument("--output", type=Path, required=True)
+    refresh.add_argument("--before", type=Path)
 
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
@@ -204,6 +221,50 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
 
+    if args.command == "host-refresh":
+        from .host_refresh import capture, delta
+        from .host_evidence import read_report
+        try:
+            if args.output.exists():
+                raise ValueError("refresh output already exists")
+            snapshot = capture()
+            difference = delta(read_report(args.before), snapshot) if args.before else None
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(snapshot, stream, indent=2, sort_keys=True)
+            print(json.dumps({"buses": {k: {"count":len(v["nodes"]), "complete":v["complete"]} for k,v in snapshot["buses"].items()}, "difference":difference, "evidence_sha256":snapshot["evidence_sha256"]}, indent=2))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "host refresh"}))
+            return 2
+        return 0
+
+    if args.command == "host-acpi-correlate":
+        from .host_correlate import correlate
+        from .host_evidence import read_report
+        try:
+            payload = correlate(read_report(args.host_report), read_report(args.static_index))
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(payload, stream, indent=2, sort_keys=True)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "host ACPI correlation"}))
+            return 2
+        print(json.dumps({k: payload[k] for k in ("matched","unmatched_or_ambiguous","table_set_matches","evidence_sha256")}, indent=2))
+        return 0
+
+    if args.command == "host-acpi-analyze":
+        from .host_acpi import analyze_archive
+        try:
+            payload = analyze_archive(args.acpi_dir, args.output_dir, args.decoder, args.decoder_sha256)
+        except (OSError, ValueError, TypeError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "offline ACPI analysis"}))
+            return 2
+        print(json.dumps({"input_tables": len(payload["input_tables"]),
+                          "indexed_tables": sum(x["index_status"] == "observed" for x in payload["table_results"]),
+                          "definitions": len(payload["definitions"]), "resources": len(payload["resources"]),
+                          "collision_candidates": len(payload["collision_candidates"]),
+                          "combined_namespace_attempt": payload["combined_namespace_attempt"],
+                          "evidence_sha256": payload["evidence_sha256"], "runtime_namespace_proven": False}, indent=2))
+        return 0 if all(x["index_status"] == "observed" for x in payload["table_results"]) else 2
+
     if args.command == "host-scan":
         from .host_hardware import scan_host
 
@@ -212,8 +273,16 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(parser_error))
             return 2
         try:
-            payload = scan_host(runner, archive=args.acpi_dir,
-                                allow_privileged=args.allow_privileged_firmware_reads)
+            if args.checkpoint_dir:
+                if args.acpi_dir:
+                    raise ValueError("checkpoint manages its own ACPI archive")
+                from .host_checkpoint import scan
+                payload = scan(args.checkpoint_dir, args.resume, args.allow_privileged_firmware_reads)
+            else:
+                if args.resume:
+                    raise ValueError("resume requires checkpoint directory")
+                payload = scan_host(runner, archive=args.acpi_dir,
+                                    allow_privileged=args.allow_privileged_firmware_reads)
         except (OSError, ValueError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "host report or archive creation"}))
             return 2

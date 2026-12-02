@@ -34,3 +34,11 @@ def test_conflicting_cpu_and_memory_observations():
     r=reconcile("Windows",sections,detail)
     assert r["conflict_count"]==2
     assert r["checks"][0]["status"]=="agree"
+
+def test_spd_conflict_is_not_resolved_by_count():
+    modules=[{"populated":True,"part_number":"A","capacity_bytes":8}]
+    spd=[{"part_number":"B","capacity_bytes":8}]
+    detail={"smbios_memory":{"data":{"modules":modules}},
+            "direct_spd":{"data":{"modules":spd}}}
+    r=reconcile("Linux",{},detail)
+    assert any(x["check"]=="spd_module_evidence" and x["status"]=="conflict" for x in r["checks"])

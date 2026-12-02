@@ -254,12 +254,18 @@ def linux_bus_graph(sys: Path) -> dict:
                 nodes.append({"key": entry.name, "path": path,
                               "parent_path": str(target.parent.relative_to(sys.resolve())),
                               "driver": driver.resolve().name if driver.is_symlink() else None,
+                              "identity_fields": {k:text(target/k) for k in ("vendor","device","subsystem_vendor","subsystem_device","idVendor","idProduct","bcdDevice","busnum","devnum","modalias")},
                               "modalias": text(target/"modalias"),
+                              "acpi_firmware_path": text(target/"firmware_node/path"),
                               "name": text(target/"name"),
                               "irq": text(target/"irq"),
                               "runtime_status": text(target/"power/runtime_status")})
             changed = [x.name for x in entries] != sorted(x.name for x in root.iterdir())
-            buses[name] = {"status": "partial" if len(entries)>ROWS or changed else "observed",
+            if name=="usb" and not changed:
+                changed = any(row["identity_fields"]["devnum"] != text(root/row["key"]/"devnum")
+                              for row in nodes)
+            incomplete = len(nodes)!=min(len(entries),ROWS)
+            buses[name] = {"status": "partial" if len(entries)>ROWS or changed or incomplete else "observed",
                            "reported_count": len(entries), "nodes": nodes, "changed": changed}
         except (OSError, ValueError, RuntimeError):
             buses[name] = {"status": "partial", "nodes": [], "reason": "enumeration changed or denied"}
@@ -319,4 +325,6 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
             result[name] = {"status": status, "data": value}
         except (OSError, ValueError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as exc:
             result[name] = {"status": "unavailable", "reason": type(exc).__name__, "data": None}
+    from .host_live import capture as capture_live
+    result.update(capture_live(system, sys))
     return result
