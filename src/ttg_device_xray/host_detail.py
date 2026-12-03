@@ -98,8 +98,18 @@ def parse_memory_table(raw: bytes) -> dict:
                 value = number(offset, 2)
                 value = number(extended, 4) if value == 0xffff else value
                 return value or None
+            populated = size != 0 and size != 0xffff
+            rank = number(27, 1)
+            rank = rank if populated and rank is not None and 1 <= rank <= 15 else None
+            data_width, total_width = number(10, 2), number(8, 2)
+            if not (populated and data_width is not None and total_width is not None
+                    and 0 < data_width <= total_width < 65535):
+                data_width = total_width = None
             modules.append({
                 "handle": handle, "array_handle": number(4, 2),
+                "firmware_reported_ranks": rank,
+                "firmware_reported_data_width_bits": data_width,
+                "firmware_reported_total_width_bits": total_width,
                 "capacity_bytes": capacity, "size_known": capacity is not None,
                 "populated": None if size == 0xffff else size != 0,
                 "form_factor_code": number(14, 1), "memory_type_code": number(18, 1),

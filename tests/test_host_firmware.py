@@ -202,3 +202,28 @@ def test_ddr5_factory_timing_and_full_width_cas_bitmap():
     b[20:22]=b"\xff\xff"
     b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
     assert parse_ddr5_spd(bytes(b))["factory_timing"]["derived_max_transfer_rate_mt_s"] is None
+
+def test_factory_refresh_limits_crc_and_units():
+    from ttg_device_xray.host_firmware import parse_ddr5_spd
+    d=bytearray(512);d[1]=0x11;d[2]=12
+    for off,n in ((30,4400),(32,2800),(34,2080)):
+        d[off:off+2]=n.to_bytes(2,"little")
+    d[126:128]=binascii.crc_hqx(d[:126],0).to_bytes(2,"little")
+    t=parse_ddr4_spd(bytes(d))["factory_timing"]
+    assert t["refresh_limits_ps"]=={"trfc1_min":550000,"trfc2_min":350000,"trfc4_min":260000}
+    assert t["refresh_status"]=="observed"
+    d[30]^=1
+    with pytest.raises(ValueError):parse_ddr4_spd(bytes(d))
+    d[30:32]=(65535).to_bytes(2,"little")
+    d[32:34]=bytes(2)
+    d[126:128]=binascii.crc_hqx(d[:126],0).to_bytes(2,"little")
+    t=parse_ddr4_spd(bytes(d))["factory_timing"]
+    assert t["refresh_limits_ps"]=={"trfc1_min":None,"trfc2_min":None,"trfc4_min":260000}
+    assert t["refresh_status"]=="partial"
+    b=bytearray(1024);b[1]=0x10;b[2]=0x12
+    for off,n in ((42,295),(44,160),(46,130)):
+        b[off:off+2]=n.to_bytes(2,"little")
+    b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
+    t=parse_ddr5_spd(bytes(b))["factory_timing"]
+    assert t["refresh_limits_ps"]=={"trfc1_min":295000,"trfc2_min":160000,"trfcsb_min":130000}
+    assert t["refresh_status"]=="observed"

@@ -107,7 +107,8 @@ def _factory_timing(data: bytes, generation: str) -> dict:
     row = {"source": "CRC-verified JEDEC base SPD", "memory_type": generation,
            "active_controller_timing": False, "overclocking_profiles_decoded": False,
            "time_unit": "ps", "limits_ps": {}, "supported_cas_cycles": None,
-           "derived_max_transfer_rate_mt_s": None}
+           "derived_max_transfer_rate_mt_s": None,
+           "refresh_limits_ps": {}, "refresh_status": "unavailable"}
     if data[1] >> 4 != 1 or (generation == "DDR4" and data[17] != 0):
         return {**row, "status": "unsupported", "reason": "unsupported SPD revision or timebase"}
     def positive(value):
@@ -136,6 +137,18 @@ def _factory_timing(data: bytes, generation: str) -> dict:
                    ("trcd_min",32),("trp_min",34),("tras_min",36))}
         bitmap = int.from_bytes(data[24:29], "little")
         cas = [20 + 2*i for i in range(40) if bitmap & (1 << i)]
+    # DDR4 refresh fields are in medium-timebase units; DDR5 fields are ns.
+    # They are base-region CRC-covered, not measurements of the running IMC.
+    refresh_layout = (("trfc1_min",30),("trfc2_min",32),("trfc4_min",34)) if generation == "DDR4" else (
+                      ("trfc1_min",42),("trfc2_min",44),("trfcsb_min",46))
+    scale = 125 if generation == "DDR4" else 1000
+    refresh = {}
+    for name, offset in refresh_layout:
+        value = int.from_bytes(data[offset:offset+2], "little")
+        refresh[name] = value * scale if 0 < value < 65535 else None
+    row["refresh_limits_ps"] = refresh
+    count = sum(v is not None for v in refresh.values())
+    row["refresh_status"] = "observed" if count == len(refresh) else "partial" if count else "unavailable"
     if limits["tck_min"] is not None and limits["tck_max"] is not None and limits["tck_max"] < limits["tck_min"]:
         limits["tck_min"] = limits["tck_max"] = None
         row["clock_limit_conflict"] = True

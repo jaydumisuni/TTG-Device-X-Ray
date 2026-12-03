@@ -141,3 +141,26 @@ def test_typed_memory_timing_domains():
     assert row["physical_slot_binding_proven"] is False
     assert not memory_timing_domains(memory,{"modules":[module,module]})["factory_spd"]
     assert not memory_timing_domains(memory,{"modules":[dict(module,base_crc_verified=False)]})["factory_spd"]
+
+def test_firmware_rank_and_width_evidence():
+    for rank, data, total, size, expected in (
+        (2,64,64,32768,(2,64,64)),
+        (1,64,72,16384,(1,64,72)),
+        (0,64,64,8192,(None,64,64)),
+        (0xf2,64,64,8192,(None,64,64)),
+        (2,65535,65535,8192,(2,None,None)),
+        (2,72,64,8192,(2,None,None)),
+        (2,64,64,0,(None,None,None)),
+        (2,64,64,65535,(None,None,None)),
+    ):
+        b=bytearray(32)
+        b[0]=17;b[1]=32;b[2:4]=b"\x01\x00"
+        b[8:10]=total.to_bytes(2,"little")
+        b[10:12]=data.to_bytes(2,"little")
+        b[12:14]=size.to_bytes(2,"little")
+        b[27]=rank
+        row=parse_memory_table(bytes(b)+b"\x00\x00"+b"\x7f\x04\xff\xff\x00\x00")["modules"][0]
+        assert tuple(row[k] for k in ("firmware_reported_ranks","firmware_reported_data_width_bits","firmware_reported_total_width_bits"))==expected
+    b=bytearray(21);b[0]=17;b[1]=21;b[12:14]=(8192).to_bytes(2,"little")
+    row=parse_memory_table(bytes(b)+b"\x00\x00"+b"\x7f\x04\xff\xff\x00\x00")["modules"][0]
+    assert row["firmware_reported_ranks"] is None
