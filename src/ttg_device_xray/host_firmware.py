@@ -151,11 +151,64 @@ def parse_ddr5_spd(data: bytes) -> dict:
             "part_number":part_number or None,"part_number_crc_covered":False,
             "serial_excluded":True,"scope":"kernel-bound DDR5 SPD; capacity decoded only for supported symmetric single-die UDIMM/SODIMM"}
 
+def read_spd_endpoint(entry: Path, sys: Path, driver_name: str) -> dict:
+    """Use only existing SPD driver interfaces for this exact endpoint."""
+    target=entry.resolve(strict=True)
+    root=sys.resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("unexpected SPD endpoint")
+    if driver_name not in {"ee1004","spd5118"}:
+        raise ValueError("unsupported SPD driver")
+    driver=entry/"driver"
+    if not driver.is_symlink() or driver.resolve().name!=driver_name:
+        raise ValueError("SPD driver identity changed")
+    size=512 if driver_name=="ee1004" else 1024
+    decode=parse_ddr4_spd if size==512 else parse_ddr5_spd
+    candidates=[("kernel_eeprom",target/"eeprom")]
+    # NVMEM must be a child registered beneath the same bound I2C endpoint.
+    nv=sys/"bus/nvmem/devices"/entry.name
+    good=[];receipts=[];invalid=False
+    if nv.is_symlink():
+        try:
+            resolved=nv.resolve(strict=True)
+            if resolved.parent==target and resolved.name==entry.name:
+                candidates.append(("kernel_nvmem",resolved/"nvmem"))
+            else:
+                receipts.append({"route":"kernel_nvmem","status":"identity_unresolved"})
+        except (OSError,RuntimeError):
+            receipts.append({"route":"kernel_nvmem","status":"unavailable"})
+    for name,path in candidates:
+        try:
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(target):
+                raise ValueError("unbound SPD interface")
+            raw=read_bytes(path,size)
+            decoded=decode(raw)
+            good.append((raw,decoded))
+            receipts.append({"route":name,"status":"observed","base_crc_verified":True})
+        except (OSError,RuntimeError):
+            receipts.append({"route":name,"status":"unavailable"})
+        except ValueError:
+            invalid=True
+            receipts.append({"route":name,"status":"invalid"})
+    if entry.resolve(strict=True)!=target or not driver.is_symlink() or driver.resolve().name!=driver_name:
+        return {"status":"conflict","routes":receipts,"module":None,"reason":"endpoint changed"}
+    if invalid or any(raw!=good[0][0] for raw,_ in good[1:]):
+        return {"status":"conflict","routes":receipts,"module":None,"reason":"invalid or contradictory SPD bytes"}
+    if not good:
+        return {"status":"unavailable","routes":receipts,"module":None}
+    item=good[0][1]
+    item.update(kernel_driver=driver_name,i2c_device=entry.name,
+                acquisition_routes=receipts,physical_slot_proven=False,
+                same_endpoint_routes_agree=len(good)>1,
+                part_number_crc_covered=False)
+    return {"status":"observed","routes":receipts,"module":item}
+
+
 def linux_spd(sys: Path) -> dict:
     root=sys/"bus/i2c/devices"
     if not root.is_dir():
         return {"status":"unavailable","modules":[],"reason":"I2C interface unavailable"}
-    rows,errors=[],[]
+    rows,errors,attempts=[],[],[]
     entries=sorted(x for x in root.iterdir() if re.fullmatch(r"\d+-00[0-9a-fA-F]{2}",x.name))
     for entry in entries[:512]:
         # The existing kernel driver is the sole authority for the type;
@@ -169,15 +222,17 @@ def linux_spd(sys: Path) -> dict:
         try:
             if not (entry.resolve().is_relative_to(sys.resolve())):
                 raise ValueError("unexpected sysfs path")
-            item=(parse_ddr4_spd(read_bytes(entry/"eeprom",512)) if name=="ee1004"
-                  else parse_ddr5_spd(read_bytes(entry/"eeprom",1024)))
-            item["kernel_driver"]=name
-            item["i2c_device"]=entry.name
-            rows.append(item)
+            result=read_spd_endpoint(entry,sys,name)
+            attempts.append({"i2c_device":entry.name,"kernel_driver":name,
+                             "status":result["status"],"routes":result["routes"]})
+            if result["module"] is not None:
+                rows.append(result["module"])
+            else:
+                errors.append(entry.name+": "+result["status"])
         except (OSError,ValueError):
             errors.append(entry.name+": denied or invalid")
     return {"status":"partial" if errors or len(entries)>512 else "observed" if rows else "unavailable",
-            "modules":rows,"errors":errors,"supported_drivers":["ee1004","spd5118"],
+            "modules":rows,"errors":errors,"attempts":attempts,"supported_drivers":["ee1004","spd5118"],
             "scope":"currently kernel-bound DDR4/DDR5 SPD devices only; missing modules not inferred"}
 
 

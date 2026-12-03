@@ -98,3 +98,37 @@ def test_ddr5_crc_conservative_capacity_and_private_fields():
     assert parse_ddr5_spd(bytes(b))["capacity_bytes"] is None
     b[4]^=1
     with pytest.raises(ValueError):parse_ddr5_spd(bytes(b))
+
+
+def test_spd_same_endpoint_nvmem_and_fallback(tmp_path):
+    import os
+    from ttg_device_xray.host_firmware import read_spd_endpoint
+    if os.name=="nt":pytest.skip("Linux sysfs interface fixture")
+    root=tmp_path/"sys";entry=root/"devices"/"1-0050";entry.mkdir(parents=True)
+    driver=root/"bus/i2c/drivers/ee1004";driver.mkdir(parents=True)
+    (entry/"driver").symlink_to(driver,target_is_directory=True)
+    nested=entry/entry.name;nested.mkdir()
+    bus=root/"bus/nvmem/devices";bus.mkdir(parents=True)
+    (bus/entry.name).symlink_to(nested,target_is_directory=True)
+    b=bytearray(512);b[2]=0x0c;b[4]=4;b[12]=1;b[13]=3
+    b[126:128]=binascii.crc_hqx(b[:126],0).to_bytes(2,"little")
+    (entry/"eeprom").write_bytes(b);(nested/"nvmem").write_bytes(b)
+    r=read_spd_endpoint(entry,root,"ee1004")
+    assert r["module"]["same_endpoint_routes_agree"]
+    assert not r["module"]["physical_slot_proven"]
+    (entry/"eeprom").unlink()
+    r=read_spd_endpoint(entry,root,"ee1004")
+    assert r["status"]=="observed" and r["routes"][0]["status"]=="unavailable"
+    (entry/"eeprom").write_bytes(b)
+    b[4]^=1
+    (nested/"nvmem").write_bytes(b)
+    assert read_spd_endpoint(entry,root,"ee1004")["status"]=="conflict"
+    b[126:128]=binascii.crc_hqx(b[:126],0).to_bytes(2,"little")
+    (nested/"nvmem").write_bytes(b)
+    assert read_spd_endpoint(entry,root,"ee1004")["module"] is None
+    (bus/entry.name).unlink()
+    other=root/"devices"/"other";other.mkdir()
+    (other/"nvmem").write_bytes(b)
+    (bus/entry.name).symlink_to(other,target_is_directory=True)
+    r=read_spd_endpoint(entry,root,"ee1004")
+    assert r["status"]=="observed" and any(x["status"]=="identity_unresolved" for x in r["routes"])

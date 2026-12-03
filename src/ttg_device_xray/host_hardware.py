@@ -514,11 +514,13 @@ def scan_host(runner: Runner | None = None, system: str | None = None,
     else:
         sections = {name: unavailable(system, "native host adapter not implemented") for name in SECTIONS}
     from .host_detail import capture
-    from .host_evidence import source_generation, instance_identity, reconcile
+    from .host_evidence import source_generation, instance_identity, reconcile, runtime_observation, hardware_frontier
     from .host_live import normalize_telemetry
     detail = capture(system, allow_privileged=allow_privileged)
     body = {
         "detail": detail,
+        "runtime_observation": runtime_observation(system),
+        "hardware_frontier": hardware_frontier(system,sections,detail),
         "normalized_telemetry": normalize_telemetry(system, sections, detail),
         "source_generation": source_generation(),
         "os_instance_sha256": instance_identity(system),
@@ -529,7 +531,7 @@ def scan_host(runner: Runner | None = None, system: str | None = None,
         "host_read_only": True, "write_allowed": False, "signed": False,
         "scope": "OS-visible host hardware observations, not physical completeness",
         "physical_completeness_claimed": False, "sections": sections,
-        "platform_adapter_qualification": "fixture_only" if system == "Darwin" else "live_candidate" if system in {"Windows","Linux"} else "unsupported",
+        "platform_adapter_qualification": "live_candidate" if system==platform.system() and system in {"Windows","Linux","Darwin"} else "fixture_or_unsupported",
     }
     body["evidence_sha256"] = digest(json.dumps(body, sort_keys=True, separators=(",", ":"),
                                                  ensure_ascii=True, allow_nan=False).encode())

@@ -204,7 +204,7 @@ def invoke(system: str, phase: str, privileged: bool, archive: Path | None) -> d
 
 def scan(directory: Path, resume: bool=False, allow_privileged: bool=False) -> dict:
     from .host_hardware import unavailable, SECTIONS
-    from .host_evidence import reconcile
+    from .host_evidence import reconcile, runtime_observation, hardware_frontier
     from .host_live import normalize_telemetry
     system=platform.system()
     if allow_privileged and system!="Linux":
@@ -283,7 +283,9 @@ def scan(directory: Path, resume: bool=False, allow_privileged: bool=False) -> d
           "os_instance_sha256":ident,"started_at":journal.created_at,"finished_at":now(),
           "host_read_only":True,"write_allowed":False,"signed":False,
           "physical_completeness_claimed":False,"scope":"OS-visible phase observations, not an atomic snapshot",
-          "platform_adapter_qualification":"fixture_only" if system=="Darwin" else "live_candidate",
+          "platform_adapter_qualification":"live_candidate",
+          "runtime_observation":runtime_observation(system),
+          "hardware_frontier":hardware_frontier(system,sections,detail),
           "privileged_firmware_reads_requested":allow_privileged,
           "sections":sections,"detail":detail,"consistency":reconcile(system,sections,detail),
           "normalized_telemetry":normalize_telemetry(system,sections,detail),

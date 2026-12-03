@@ -42,3 +42,34 @@ def test_spd_conflict_is_not_resolved_by_count():
             "direct_spd":{"data":{"modules":spd}}}
     r=reconcile("Linux",{},detail)
     assert any(x["check"]=="spd_module_evidence" and x["status"]=="conflict" for x in r["checks"])
+
+
+def test_hardware_frontier_preserves_missing_slot_and_irq_domain():
+    from ttg_device_xray.host_evidence import hardware_frontier
+    slots=[{"populated":True,"locator":"DIMM1","part_number":"A","capacity_bytes":8},
+           {"populated":True,"locator":"DIMM2","part_number":"A","capacity_bytes":8}]
+    module={"i2c_device":"1-0050","base_crc_verified":True,"part_number":"A","capacity_bytes":8}
+    detail={"smbios_memory":{"data":{"modules":slots}},"direct_spd":{"data":{"modules":[module]}},
+            "irq_resource_correlation":{"data":{"rows":[{"device_key":"PCI","linux_irq":16,
+                 "descriptor":{"linux_irq":16,"chip_name":"GPIO","hwirq":7}}]}},
+            "pinctrl":{"data":{"controllers":[{"chip":"gpiochip0","label":"GPIO","mapping_status":"observed","line_count":8,
+                 "mappings":[{"gpio_offset":7,"controller_pin":20}]}]}}}
+    f=hardware_frontier("Linux",{},detail)
+    a=f["memory"]["direct_spd_endpoints"][0]
+    assert len(a["candidate_reported_slots"])==2 and not a["physical_slot_proven"]
+    assert f["memory"]["unresolved_reported_slot_count"]==2
+    edges=f["interrupts"]["edges"]
+    assert len(edges)==3 and edges[1]["to"]["domain"]!=edges[2]["from"]["domain"]
+    assert not f["interrupts"]["physical_pin_routing_proven"]
+
+def test_frontier_rejects_self_claimed_physical_qualification():
+    from ttg_device_xray.host_evidence import hardware_frontier,runtime_observation
+    r=snapshot();r.pop("evidence_sha256")
+    r.update(system="Linux",detail={},runtime_observation=runtime_observation("Linux"))
+    r["hardware_frontier"]=hardware_frontier("Linux",r["sections"],r["detail"])
+    r["evidence_sha256"]=hash_value(r)
+    assert verify(r)["report_integrity_verified"]
+    r.pop("evidence_sha256")
+    r["hardware_frontier"]["memory"]["physical_coverage_proven"]=True
+    r["evidence_sha256"]=hash_value(r)
+    with pytest.raises(ValueError):verify(r)

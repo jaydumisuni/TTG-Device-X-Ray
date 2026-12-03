@@ -141,6 +141,101 @@ def reconcile(system: str, sections: dict, detail: dict) -> dict:
             "scope": "selected cross-source consistency checks, not independent certification"}
 
 
+def runtime_observation(system: str) -> dict:
+    import platform
+    actual=platform.system()
+    return {"system":system,"machine":platform.machine() if actual==system else None,
+            "execution_scope":"OS process architecture" if actual==system else "adapter fixture",
+            "physical_platform_proven":False,"authority_granted":False}
+
+
+def hardware_frontier(system: str, sections: dict, detail: dict) -> dict:
+    """Plan remaining evidence from observations; never turn a candidate join into a fact."""
+    def det(name):
+        value=detail.get(name,{}).get("data")
+        return value if isinstance(value,dict) else {}
+    def sec(name):
+        return sections.get(name,{}).get("data")
+    def module_key(row):
+        part=row.get("part_number")
+        capacity=row.get("capacity_bytes")
+        return (part.strip().upper(),capacity) if isinstance(part,str) and part.strip() and type(capacity) is int and capacity>0 else None
+    memory=det("smbios_memory")
+    spd=det("direct_spd")
+    slots=[x for x in memory.get("modules",[]) if x.get("populated") is True]
+    observed=[]
+    endpoints=Counter(x.get("i2c_device") for x in spd.get("modules",[]))
+    for row in spd.get("modules",[]):
+        endpoint=row.get("i2c_device")
+        if not isinstance(endpoint,str) or endpoints[endpoint]!=1 or row.get("base_crc_verified") is not True:
+            continue
+        key=module_key(row)
+        possible=[{"handle":x.get("handle"),"locator":x.get("locator")} for x in slots
+                  if key is not None and module_key(x)==key]
+        observed.append({"endpoint":endpoint,"memory_type":row.get("memory_type"),
+                         "capacity_bytes":row.get("capacity_bytes"),"crc_verified":True,
+                         "candidate_reported_slots":possible,
+                         "slot_binding":"unresolved","physical_slot_proven":False,
+                         "routes":row.get("acquisition_routes",[])})
+    reported_count=len(slots) if memory.get("modules") else None
+    if reported_count is None and system=="Darwin":
+        data=sec("memory")
+        if isinstance(data,list):
+            items=[x for group in data if isinstance(group,dict) for x in group.get("_items",[]) if isinstance(x,dict)]
+            reported_count=sum(isinstance(x.get("dimm_size"),str) and bool(re.fullmatch(r"[1-9][0-9]* (?:GB|MB|TB)",x["dimm_size"])) for x in items) if items else None
+    edges=[];truncated=False
+    def add(src,dst,relation,source):
+        nonlocal truncated
+        if len(edges)>=16384:
+            truncated=True;return
+        edges.append({"from":src,"to":dst,"relation":relation,"source":source,
+                      "physical_wire_proven":False})
+    for row in det("irq_resource_correlation").get("rows",[]):
+        irq=row.get("linux_irq"); key=row.get("device_key")
+        if not isinstance(key,str) or type(irq) is not int or irq<=0:continue
+        irq_node={"domain":"linux_irq","number":irq}
+        add({"domain":"pci_device","key":key},irq_node,"os_allocated_irq","Linux PCI resource inventory")
+        d=row.get("descriptor")
+        if isinstance(d,dict) and d.get("linux_irq")==irq and type(d.get("hwirq")) is int and d["hwirq"]>=0 and isinstance(d.get("chip_name"),str) and d["chip_name"]:
+            # Chip names are labels, not a proof of controller identity.
+            add(irq_node,{"domain":"controller_local_irq_observation","linux_irq":irq,
+                         "chip_label":d["chip_name"],"number":d["hwirq"]},
+                "kernel_reported_hwirq","Linux IRQ descriptor")
+    for row in det("pinctrl").get("controllers",[]):
+        chip=row.get("chip"); label=row.get("label"); firmware=row.get("firmware_path")
+        if not isinstance(chip,str) or not isinstance(label,str) or row.get("mapping_status") not in {"observed","partial"}:continue
+        mapping=row.get("mappings",[])
+        offsets=Counter(x.get("gpio_offset") for x in mapping)
+        pins=Counter(x.get("controller_pin") for x in mapping)
+        count=row.get("line_count")
+        for m in mapping:
+            offset=m.get("gpio_offset"); pin=m.get("controller_pin")
+            if type(offset) is not int or type(pin) is not int or type(count) is not int or not 0<=offset<count or pin<0 or offsets[offset]!=1 or pins[pin]!=1:continue
+            add({"domain":"gpio_offset","chip":chip,"number":offset},
+                {"domain":"pinctrl_pad","controller":label,"firmware_path":firmware,"number":pin},
+                "kernel_declared_range","Linux pinctrl range")
+    if system=="Windows":
+        native=first(sec("pci_pnp"))
+        keys={x.get("id") for x in native.get("devices",[]) if isinstance(x.get("id"),str)}
+        for row in first(sec("resources")).get("allocations",[]):
+            key=row.get("device_id"); irq=row.get("irq")
+            if key in keys and type(irq) is int and irq>=0:
+                add({"domain":"windows_devnode","key":key},{"domain":"windows_irq","number":irq},
+                    "os_allocated_irq","Windows resource inventory")
+    # Edges from different domains are never joined by equal integers.
+    return {"schema":"ttg.xray.hardware-frontier.v1",
+            "memory":{"reported_populated_slots":reported_count,"direct_spd_endpoints":observed,
+                      "unresolved_reported_slot_count":reported_count,
+                      "physical_coverage_proven":False,
+                      "next_evidence":"exact slot-to-endpoint mapping and accessible read-only SPD interfaces",
+                      "route_attempts":spd.get("attempts",[])},
+            "interrupts":{"edges":edges,"truncated":truncated,"physical_pin_routing_proven":False,
+                          "next_evidence":"explicit controller identity and domain translation witness; board wiring separate"},
+            "platform":{"physical_platform_proven":False,
+                        "next_evidence":"independent generation-bound native/guest/physical qualification record"},
+            "scope":"snapshot-derived observations and evidence frontier, not authorization or physical completeness"}
+
+
 def read_report(path: Path) -> dict:
     with path.open("rb") as stream:
         raw = stream.read(MAX_REPORT+1)
@@ -180,6 +275,13 @@ def verify(report: dict, archive: Path | None = None) -> dict:
         raise ValueError("invalid source file digests")
     if hash_value(hashes)!=generation.get("sha256"):
         raise ValueError("invalid source generation digest")
+    if "hardware_frontier" in body:
+        if hardware_frontier(body["system"],body["sections"],body["detail"])!=body["hardware_frontier"]:
+            raise ValueError("derived hardware frontier mismatch")
+        runtime=body.get("runtime_observation",{})
+        if (runtime.get("system")!=body["system"] or runtime.get("physical_platform_proven") is not False
+                or runtime.get("authority_granted") is not False):
+            raise ValueError("invalid runtime observation boundary")
     acpi=body.get("sections",{}).get("acpi",{}).get("data") or {}
     tables=acpi.get("tables",[])
     archived=[x for x in tables if "archive_file" in x]
