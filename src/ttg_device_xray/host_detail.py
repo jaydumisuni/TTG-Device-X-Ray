@@ -546,6 +546,32 @@ def linux_pinctrl(sys: Path=Path("/sys"), allow_privileged: bool=False) -> dict:
             "physical_pin_routing_proven":False,"privileged_reads_requested":allow_privileged}
 
 
+def memory_timing_domains(memory: dict, spd: dict) -> dict:
+    """Keep module-rated limits, firmware configuration and live timing disjoint."""
+    def positive_rate(value):
+        return value if type(value) is int and value > 0 else None
+    firmware = [{"handle": x.get("handle"), "locator": x.get("locator"),
+                 "firmware_reported_speed_mt_s": positive_rate(x.get("speed_mt_s")),
+                 "firmware_configured_speed_mt_s": positive_rate(x.get("configured_speed_mt_s"))}
+                for x in memory.get("modules", []) if x.get("populated") is True]
+    endpoints = Counter(x.get("i2c_device") for x in spd.get("modules", []))
+    factory = []
+    for module in spd.get("modules", []):
+        key = module.get("i2c_device")
+        timing = module.get("factory_timing")
+        if (not isinstance(key, str) or endpoints[key] != 1
+                or module.get("base_crc_verified") is not True or not isinstance(timing, dict)):
+            continue
+        factory.append({"endpoint": key, "part_number": module.get("part_number"),
+                        "factory_timing": timing, "physical_slot_proven": False})
+    return {"status": "partial" if firmware or factory else "unavailable",
+            "firmware_reported": firmware, "factory_spd": factory,
+            "live_controller": {"status": "unavailable", "reason": "no admitted live controller timing observation",
+                                "transfer_rate_mt_s": None, "timings_cycles": None},
+            "physical_slot_binding_proven": False,
+            "scope": "separate evidence domains; no firmware or factory rate promoted to live measurement"}
+
+
 def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = False) -> dict:
     methods = {}
     if system == "Windows":
@@ -607,6 +633,10 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
                  any(x.get("capacity_bytes") is None for x in evidence["modules"])):
                 spd["status"]="partial"
                 evidence["status"]="partial"
+    if system in {"Windows", "Linux"}:
+        domains = memory_timing_domains(result.get("smbios_memory", {}).get("data") or {},
+                                        result.get("direct_spd", {}).get("data") or {})
+        result["memory_timing_domains"] = {"status": domains["status"], "data": domains}
     from .host_live import capture as capture_live
     result.update(capture_live(system, sys))
     return result

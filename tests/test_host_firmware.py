@@ -163,3 +163,42 @@ def test_madt_rejects_corruption_duplicates_and_reserved_flags():
         with pytest.raises(ValueError):parse_madt(raw)
     raw=bytearray(madt_fixture([io]));raw[-1]^=1
     with pytest.raises(ValueError):parse_madt(bytes(raw))
+
+def test_ddr4_factory_timing_domains():
+    b=bytearray(512)
+    b[1]=0x11;b[2]=0x0c;b[4]=5;b[12]=1;b[13]=3
+    b[18]=5;b[19]=12;b[20:24]=(1<<15|1<<17).to_bytes(4,"little")
+    b[24]=110;b[25]=112;b[26]=112;b[27]=0x10;b[28]=224;b[29]=104
+    b[123]=255
+    b[126:128]=binascii.crc_hqx(b[:126],0).to_bytes(2,"little")
+    f=parse_ddr4_spd(bytes(b))["factory_timing"]
+    assert f["derived_max_transfer_rate_mt_s"]==3200
+    assert f["limits_ps"]["taa_min"]==13749
+    assert f["supported_cas_cycles"]==[22,24]
+    assert f["active_controller_timing"] is False
+    b[18]^=1
+    with pytest.raises(ValueError):parse_ddr4_spd(bytes(b))
+    b[18]^=1
+    b[17]=1
+    b[126:128]=binascii.crc_hqx(b[:126],0).to_bytes(2,"little")
+    assert parse_ddr4_spd(bytes(b))["factory_timing"]["status"]=="unsupported"
+    b[17]=0;b[19]=4
+    b[126:128]=binascii.crc_hqx(b[:126],0).to_bytes(2,"little")
+    f=parse_ddr4_spd(bytes(b))["factory_timing"]
+    assert f["clock_limit_conflict"] and f["derived_max_transfer_rate_mt_s"] is None
+
+def test_ddr5_factory_timing_and_full_width_cas_bitmap():
+    from ttg_device_xray.host_firmware import parse_ddr5_spd
+    b=bytearray(1024);b[1]=0x10;b[2]=0x12;b[3]=3
+    for off,n in ((20,400),(22,625),(30,16000),(32,16000),(34,16000),(36,32000)):
+        b[off:off+2]=n.to_bytes(2,"little")
+    b[24:29]=(1<<10|1<<35).to_bytes(5,"little")
+    b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
+    f=parse_ddr5_spd(bytes(b))["factory_timing"]
+    assert f["derived_max_transfer_rate_mt_s"]==5000
+    assert f["supported_cas_cycles"]==[40,90]
+    assert f["limits_ps"]["taa_min"]==16000
+    assert f["status"]=="observed"
+    b[20:22]=b"\xff\xff"
+    b[510:512]=binascii.crc_hqx(b[:510],0).to_bytes(2,"little")
+    assert parse_ddr5_spd(bytes(b))["factory_timing"]["derived_max_transfer_rate_mt_s"] is None

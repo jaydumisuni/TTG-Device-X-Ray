@@ -102,6 +102,51 @@ def linux_uefi(sys: Path) -> dict:
     return result
 
 
+def _factory_timing(data: bytes, generation: str) -> dict:
+    """Decode base-region factory limits only, after the caller verifies CRC."""
+    row = {"source": "CRC-verified JEDEC base SPD", "memory_type": generation,
+           "active_controller_timing": False, "overclocking_profiles_decoded": False,
+           "time_unit": "ps", "limits_ps": {}, "supported_cas_cycles": None,
+           "derived_max_transfer_rate_mt_s": None}
+    if data[1] >> 4 != 1 or (generation == "DDR4" and data[17] != 0):
+        return {**row, "status": "unsupported", "reason": "unsupported SPD revision or timebase"}
+    def positive(value):
+        return value if value > 0 else None
+    if generation == "DDR4":
+        def time(coarse, fine):
+            return positive(125 * data[coarse] + int.from_bytes(data[fine:fine+1], "little", signed=True)) if data[coarse] else None
+        limits = {"tck_min": time(18,125), "tck_max": time(19,124),
+                  "taa_min": time(24,123), "trcd_min": time(25,122),
+                  "trp_min": time(26,121),
+                  "tras_min": positive(125 * ((data[27] & 15) * 256 + data[28])),
+                  "trc_min": positive(125 * ((data[27] >> 4) * 256 + data[29]) +
+                                      int.from_bytes(data[120:121], "little", signed=True))}
+        bitmap = int.from_bytes(data[20:24], "little")
+        if not (bitmap & (1 << 30)):
+            start = 23 if bitmap & (1 << 31) else 7
+            cas = [start + i for i in range(30) if bitmap & (1 << i)]
+        else:
+            cas = []
+    else:
+        def time(offset):
+            n = int.from_bytes(data[offset:offset+2], "little")
+            return n if 0 < n < 65535 else None
+        limits = {name: time(offset) for name, offset in
+                  (("tck_min",20),("tck_max",22),("taa_min",30),
+                   ("trcd_min",32),("trp_min",34),("tras_min",36))}
+        bitmap = int.from_bytes(data[24:29], "little")
+        cas = [20 + 2*i for i in range(40) if bitmap & (1 << i)]
+    if limits["tck_min"] is not None and limits["tck_max"] is not None and limits["tck_max"] < limits["tck_min"]:
+        limits["tck_min"] = limits["tck_max"] = None
+        row["clock_limit_conflict"] = True
+    row["limits_ps"] = limits
+    row["supported_cas_cycles"] = cas or None
+    if limits["tck_min"]:
+        row["derived_max_transfer_rate_mt_s"] = round(2_000_000 / limits["tck_min"], 3)
+    row["status"] = "observed" if all(v is not None for v in limits.values()) and cas else "partial" if any(v is not None for v in limits.values()) or cas else "unavailable"
+    return row
+
+
 def parse_ddr4_spd(data: bytes) -> dict:
     if len(data)!=512 or data[2]!=0x0c:
         raise ValueError("expected 512-byte DDR4 SPD")
@@ -118,7 +163,7 @@ def parse_ddr4_spd(data: bytes) -> dict:
               if monolithic and symmetric and density and width and bus and bus>=width else None)
     part=data[329:349].decode("ascii","replace").strip(" \0\ufffd")
     return {"memory_type":"DDR4","spd_revision":f"{data[1]>>4}.{data[1]&15}",
-            "base_crc_verified":True,"capacity_bytes":capacity,"ranks":ranks,
+            "base_crc_verified":True,"factory_timing":_factory_timing(data,"DDR4"),"capacity_bytes":capacity,"ranks":ranks,
             "device_width_bits":width,"primary_bus_width_bits":bus,"monolithic":monolithic,
             "symmetric":symmetric,"part_number":part or None,"module_type_code":data[3]&15,
             "serial_excluded":True,"scope":"kernel-bound DDR4 SPD; not an SMBIOS slot assignment"}
@@ -145,7 +190,7 @@ def parse_ddr5_spd(data: bytes) -> dict:
     part=data[521:551]
     part_number=part.decode("ascii").strip() if all(32<=x<=126 for x in part) else None
     return {"memory_type":"DDR5","spd_revision":f"{data[1]>>4}.{data[1]&15}",
-            "base_crc_verified":True,"capacity_bytes":capacity,"ranks":ranks,
+            "base_crc_verified":True,"factory_timing":_factory_timing(data,"DDR5"),"capacity_bytes":capacity,"ranks":ranks,
             "device_width_bits":width,"primary_bus_width_bits":bus,"subchannels":subchannels,
             "symmetric":symmetric,"single_die":single_die,"module_type_code":module_type,
             "part_number":part_number or None,"part_number_crc_covered":False,

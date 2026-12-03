@@ -124,3 +124,20 @@ def test_pinctrl_ranges_preserve_holes_and_identity():
     with pytest.raises(ValueError):parse_pinctrl_ranges(text,"OTHER",512,364)
     with pytest.raises(ValueError):parse_pinctrl_ranges(text+"\n33: INT3450:00 GPIOS [545 - 546] PINS [100 - 101]","INT3450:00",512,364)
     with pytest.raises(ValueError):parse_pinctrl_ranges(text,"INT3450:00",512,30)
+
+def test_typed_memory_timing_domains():
+    from ttg_device_xray.host_detail import memory_timing_domains
+    memory={"modules":[{"handle":1,"locator":"DIMM A","populated":True,
+                       "speed_mt_s":3200,"configured_speed_mt_s":2666},
+                       {"handle":2,"populated":False,"speed_mt_s":3200},
+                       {"handle":3,"populated":True,"configured_speed_mt_s":True}]}
+    factory={"derived_max_transfer_rate_mt_s":3200,"active_controller_timing":False}
+    module={"i2c_device":"1-0050","base_crc_verified":True,"factory_timing":factory}
+    row=memory_timing_domains(memory,{"modules":[module]})
+    assert row["firmware_reported"][0]["firmware_configured_speed_mt_s"]==2666
+    assert row["firmware_reported"][1]["firmware_configured_speed_mt_s"] is None
+    assert len(row["factory_spd"])==1
+    assert row["live_controller"]["transfer_rate_mt_s"] is None
+    assert row["physical_slot_binding_proven"] is False
+    assert not memory_timing_domains(memory,{"modules":[module,module]})["factory_spd"]
+    assert not memory_timing_domains(memory,{"modules":[dict(module,base_crc_verified=False)]})["factory_spd"]
