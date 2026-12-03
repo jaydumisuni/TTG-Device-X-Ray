@@ -35,3 +35,28 @@ def test_acpi_registry_topology_and_privacy():
     assert r["nodes"][-1]["parent"]=="/Root/I2C0"
     assert not r["nodes"][-1]["firmware_namespace_path_proven"]
     assert "PRIVATE" not in str(r)
+
+
+def test_catalina_acpi_dictionary_root():
+    from ttg_device_xray.host_darwin import decode_acpi_registry
+    root={"IORegistryEntryName":"Root","IORegistryEntryChildren":[{"IORegistryEntryName":"TPD0"}]}
+    assert decode_acpi_registry(root)==decode_acpi_registry([root])
+
+
+def test_service_binding_tree_and_privacy():
+    from ttg_device_xray.host_darwin import decode_service_bindings
+    r=decode_service_bindings([{"IORegistryEntryName":"GPU","IORegistryEntryID":7,
+        "IORegistryEntryChildren":[{"IORegistryEntryName":".Display_boot","IOObjectClass":"IONDRVFramebuffer",
+        "serial-number":"PRIVATE","IORegistryEntryChildren":[{"IORegistryEntryName":"display0"}]}]}])
+    a=r["devices"][0]["services"]
+    assert a[0]["IOObjectClass"]=="IONDRVFramebuffer" and a[1]["parent_index"]==0
+    assert "PRIVATE" not in str(r)
+
+def test_thermal_and_boot_flags_allowlist():
+    from ttg_device_xray.host_darwin import parse_thermal_limits,boot_flag_summary
+    import pytest
+    r=parse_thermal_limits("CPU_Speed_Limit = 100\nCPU_Available_CPUs = 20")
+    assert r["limits"]["CPU_Available_CPUs"]==20 and not r["temperature_measured"]
+    with pytest.raises(ValueError):parse_thermal_limits("CPU_Speed_Limit = 101")
+    r=boot_flag_summary("-igfxvesa secret=PRIVATE")
+    assert r["igfx_vesa_requested"] and "PRIVATE" not in str(r)

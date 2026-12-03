@@ -19,7 +19,7 @@ PROFILER_FIELDS=frozenset({
     "boot_rom_version","system_firmware_version","os_loader_version","smc_version_system",
     "dimm_size","dimm_type","dimm_speed","dimm_status","dimm_manufacturer","dimm_part_number",
     "sppci_model","sppci_vendor","sppci_device_type","sppci_bus","sppci_vram",
-    "sppci_vram_shared","spdisplays_vendor","spdisplays_device-id","spdisplays_revision-id",
+    "sppci_vram_shared","spdisplays_vram","spdisplays_vram_shared","sppci_kextinfo","sppci_slot_name","spdisplays_vendor","spdisplays_device-id","spdisplays_revision-id",
     "spdisplays_metal","spdisplays_resolution","spdisplays_pixels","spdisplays_refresh-rate",
     "spdisplays_display_type","spdisplays_connection_type","spdisplays_online",
     "spdisplays_main","spdisplays_mirror","spdisplays_ndrvs","spdisplays_display-product-id",
@@ -123,6 +123,8 @@ def decode_loaded_kexts(text: str) -> dict:
 
 def decode_acpi_registry(value: Any) -> dict:
     """Only OS-visible ACPI-plane names, parent paths and selected class identities."""
+    # Catalina ioreg -a returns a root dictionary; other versions may return an array.
+    if isinstance(value,dict):value=[value]
     if not isinstance(value,list):raise ValueError("unexpected ACPI registry root")
     rows=[]
     def walk(node,parent,depth):
@@ -142,6 +144,79 @@ def decode_acpi_registry(value: Any) -> dict:
         for c in children:walk(c,path,depth+1)
     for node in value:walk(node,"",0)
     return {"nodes":rows,"scope":"IOACPIPlane registry hierarchy, not complete AML namespace"}
+
+def registry_roots(value: Any) -> list:
+    if isinstance(value,dict):value=[value]
+    if not isinstance(value,list) or len(value)>MAX_ROWS:
+        raise ValueError("registry root bound")
+    return value
+
+
+def decode_service_bindings(value: Any) -> dict:
+    """Preserve actual PCI service ancestry; never infer a binding from loaded kexts."""
+    roots=registry_roots(value)
+    rows=[]
+    for root in roots:
+        if not isinstance(root,dict):raise ValueError("invalid registry root")
+        rid=root.get("IORegistryEntryID")
+        token=sha256(("darwin-registry-id:"+str(rid)).encode()).hexdigest() if type(rid) is int else None
+        children=[]
+        def walk(node,parent,depth):
+            if not isinstance(node,dict) or depth>8 or len(children)>=2048:
+                raise ValueError("service hierarchy bound")
+            name=node.get("IORegistryEntryName")
+            if not isinstance(name,str) or not name or len(name)>160:raise ValueError("invalid service name")
+            index=len(children)
+            row={"index":index,"parent_index":parent,"name":name,"depth":depth}
+            for key in ("IOObjectClass","IOClass","CFBundleIdentifier","IOProviderClass"):
+                v=node.get(key)
+                if isinstance(v,str):row[key]=v[:256]
+            children.append(row)
+            nested=node.get("IORegistryEntryChildren",[])
+            if not isinstance(nested,list):raise ValueError("invalid service children")
+            for c in nested:walk(c,index,depth+1)
+        for child in root.get("IORegistryEntryChildren",[]):walk(child,None,1)
+        rows.append({"registry_id":token,"name":str(root.get("IORegistryEntryName",""))[:160],
+                     "location":str(root.get("IORegistryEntryLocation",""))[:160],
+                     "services":children,"binding_scope":"enumerated descendants, not functionality proof"})
+    return {"devices":rows,"scope":"bounded IOService PCI descendants, not complete service tree"}
+
+
+def parse_thermal_limits(text: str) -> dict:
+    values={}
+    for line in text.splitlines():
+        m=re.fullmatch(r"\s*(CPU_Scheduler_Limit|CPU_Available_CPUs|CPU_Speed_Limit)\s*=\s*(\d+)\s*",line)
+        if m:
+            key,val=m.group(1),int(m.group(2))
+            if not 0<=val<=(4096 if key=="CPU_Available_CPUs" else 100):
+                raise ValueError("thermal limit out of range")
+            if key in values and values[key]!=val:raise ValueError("conflicting thermal limits")
+            values[key]=val
+    return {"limits":values,"temperature_measured":False,"scope":"pmset reported CPU limits, not sensor temperatures"}
+
+
+def boot_flag_summary(text: str) -> dict:
+    # Do not export arbitrary boot arguments, which may include private values.
+    flags=text.split()
+    return {"igfx_vesa_requested":"-igfxvesa" in flags,
+            "verbose_requested":"-v" in flags,"scope":"selected flags only"}
+
+
+def collect_graphics_services(runner: Runner) -> dict:
+    result={}
+    for cls in ("IOAccelerator","IOFramebuffer"):
+        r=runner.run(["/usr/sbin/ioreg","-a","-r","-c",cls,"-d","1"],timeout=15)
+        if r.return_code or r.timed_out or len(r.stdout)>MAX_OUTPUT:
+            result[cls]={"status":"unavailable","services":[]};continue
+        try:
+            roots=registry_roots(plistlib.loads(r.stdout.encode("utf-8"))) if r.stdout.strip() else []
+            services=[{k:x[k] for k in ("IORegistryEntryName","IOObjectClass") if isinstance(x.get(k),str)} for x in roots if isinstance(x,dict)]
+            if len(services)!=len(roots):raise ValueError("invalid service record")
+            result[cls]={"status":"observed" if services else "empty_observation","services":services}
+        except (ValueError,TypeError,plistlib.InvalidFileException):
+            result[cls]={"status":"unavailable","services":[]}
+    return result
+
 
 def collect(runner: Runner) -> dict:
     def cpu():
@@ -188,11 +263,20 @@ def collect(runner: Runner) -> dict:
                     return obs("macOS "+cmd[0],d,"partial" if d["unparsed_rows"] else "observed")
             except (OSError,ValueError):pass
         raise ValueError("loaded kernel extension list unavailable")
+    def bindings():
+        data=query(runner,["/usr/sbin/ioreg","-a","-r","-c","IOPCIDevice","-d","3"],"plist")
+        return obs("macOS IOService PCI children",decode_service_bindings(data),"partial",reason="bounded service ancestry")
+    def graphics():
+        d=collect_graphics_services(runner)
+        return obs("macOS IOAccelerator and IOFramebuffer",d,"partial" if any(x["status"]=="unavailable" for x in d.values()) else "observed")
     methods={"cpu":cpu,"board_bios":lambda:profiler(runner,"SPHardwareDataType"),
              "memory":lambda:profiler(runner,"SPMemoryDataType"),
              "display":lambda:profiler(runner,"SPDisplaysDataType"),
              "pci_pnp":pci,"battery":battery,"storage":storage,
              "hid":hid,"acpi_registry":acpi_registry,"apfs":apfs,"drivers":drivers,
+             "service_bindings":bindings,"graphics_services":graphics,
+             "boot_flags":lambda:obs("macOS sysctl selected boot flags",boot_flag_summary(query(runner,["/usr/sbin/sysctl","-n","kern.bootargs"],"text"))),
+             "thermal":lambda:obs("macOS pmset thermal limits",parse_thermal_limits(query(runner,["/usr/bin/pmset","-g","therm"],"text")),"partial"),
              "sleep":lambda:obs("macOS pmset capabilities",query(runner,["/usr/bin/pmset","-g","cap"],"text"),"partial"),
              "os_version":lambda:obs("macOS sw_vers",{
                  k:query(runner,["/usr/bin/sw_vers",flag],"text")[:128]
@@ -203,6 +287,6 @@ def collect(runner: Runner) -> dict:
             sections[name]=fn()
         except (OSError,ValueError,TypeError,plistlib.InvalidFileException):
             sections[name]=obs("macOS native collector "+name,None,"unavailable",reason="native query unavailable or invalid")
-    for name in ("thermal","uefi","acpi","resources"):
+    for name in ("uefi","acpi","resources"):
         sections[name]=obs("macOS "+name,None,"unavailable",reason="native evidence adapter not yet qualified")
     return sections
