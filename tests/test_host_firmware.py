@@ -132,3 +132,34 @@ def test_spd_same_endpoint_nvmem_and_fallback(tmp_path):
     (bus/entry.name).symlink_to(other,target_is_directory=True)
     r=read_spd_endpoint(entry,root,"ee1004")
     assert r["status"]=="observed" and any(x["status"]=="identity_unresolved" for x in r["routes"])
+
+
+def madt_fixture(records):
+    raw=bytearray(44)
+    raw[:4]=b"APIC"
+    struct.pack_into("<I",raw,36,0xfee00000)
+    for record in records:raw.extend(record)
+    struct.pack_into("<I",raw,4,len(raw))
+    raw[8]=5
+    raw[9]=(-sum(raw))%256
+    return bytes(raw)
+
+def test_madt_topology_without_claiming_active_routing():
+    from ttg_device_xray.host_firmware import parse_madt
+    io=struct.pack("<BBBxII",1,12,2,0xfec00000,0)
+    override=struct.pack("<BBBBIH",2,10,0,0,2,0)
+    x2=struct.pack("<BBHIII",9,16,0,12,1,17)
+    d=parse_madt(madt_fixture([io,override,x2]))
+    assert d["controllers"][0]["gsi_end"] is None
+    assert d["source_overrides"][0]["global_system_interrupt"]==2
+    assert d["processors"][0]["uid"]==17
+    assert not d["physical_pin_routing_proven"]
+
+def test_madt_rejects_corruption_duplicates_and_reserved_flags():
+    from ttg_device_xray.host_firmware import parse_madt
+    io=struct.pack("<BBBxII",1,12,2,0xfec00000,0)
+    for raw in (madt_fixture([io,io]),madt_fixture([b"\x01\x00"]),
+                madt_fixture([struct.pack("<BBBBIH",2,10,0,0,2,2)])):
+        with pytest.raises(ValueError):parse_madt(raw)
+    raw=bytearray(madt_fixture([io]));raw[-1]^=1
+    with pytest.raises(ValueError):parse_madt(bytes(raw))

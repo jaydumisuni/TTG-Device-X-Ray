@@ -480,3 +480,76 @@ def linux_devicetree(sys: Path) -> dict:
     result=summarize_devicetree(nodes)
     result["source"]="Linux /proc/device-tree active firmware description"
     return result
+
+def parse_madt(raw: bytes) -> dict:
+    """Decode bounded, checksummed ACPI MADT x86 topology declarations.
+
+    Source overrides do not establish active OS mappings or board wiring.
+    Unsupported controller types are retained as record counts.
+    """
+    from .host_hardware import acpi_table
+    table=acpi_table(raw)
+    if table["signature"]!="APIC" or len(raw)<44:
+        raise ValueError("invalid MADT")
+    address,flags=struct.unpack_from("<II",raw,36)
+    controllers=[];processors=[];overrides=[];unknown={};pos=44;count=0;local_override=None
+    while pos<len(raw):
+        if pos+2>len(raw) or count>=4096:
+            raise ValueError("MADT record bound")
+        typ,size=struct.unpack_from("<BB",raw,pos)
+        if size<2 or pos+size>len(raw):
+            raise ValueError("invalid MADT record length")
+        v=raw[pos:pos+size]
+        if typ==0:
+            if size!=8:raise ValueError("invalid LAPIC record")
+            uid,apic,enabled=struct.unpack_from("<BBI",v,2)
+            processors.append({"kind":"local_apic","uid":uid,"apic_id":apic,"flags":enabled})
+        elif typ==1:
+            if size!=12:raise ValueError("invalid I/O APIC record")
+            ident,base,gsi=struct.unpack_from("<BxII",v,2)
+            controllers.append({"kind":"io_apic","id":ident,"address":base,"gsi_base":gsi,"gsi_end":None})
+        elif typ==2:
+            if size!=10:raise ValueError("invalid source override")
+            bus,irq,gsi,f=struct.unpack_from("<BBIH",v,2)
+            if bus!=0 or f&~15 or f&3==2 or (f>>2)&3==2:
+                raise ValueError("reserved interrupt override encoding")
+            overrides.append({"bus":"ISA","source_irq":irq,"global_system_interrupt":gsi,
+                              "polarity_code":f&3,"trigger_code":(f>>2)&3})
+        elif typ==5:
+            if size!=12 or local_override is not None:raise ValueError("invalid LAPIC address override")
+            local_override=struct.unpack_from("<Q",v,4)[0]
+        elif typ==9:
+            if size!=16:raise ValueError("invalid x2APIC record")
+            apic,enabled,uid=struct.unpack_from("<III",v,4)
+            processors.append({"kind":"local_x2apic","uid":uid,"apic_id":apic,"flags":enabled})
+        else:
+            unknown[str(typ)]=unknown.get(str(typ),0)+1
+        pos+=size;count+=1
+    for rows,keys in ((controllers,("id",)),(controllers,("gsi_base",)),(overrides,("bus","source_irq"))):
+        if len({tuple(x[k] for k in keys) for x in rows})!=len(rows):
+            raise ValueError("ambiguous MADT identity")
+    return {"table":table,"local_apic_address":local_override if local_override is not None else address,
+            "flags":flags,"processors":processors,"controllers":controllers,
+            "source_overrides":overrides,"other_record_types":unknown,
+            "record_count":count,"status":"partial" if unknown else "observed",
+            "physical_pin_routing_proven":False,
+            "scope":"firmware-declared controller topology; controller GSI range end and active OS routes not inferred"}
+
+
+def linux_madt(sys: Path, allow_privileged: bool=False) -> dict:
+    from .host_detail import linux_firmware_bytes
+    return parse_madt(linux_firmware_bytes(sys/"firmware/acpi/tables/APIC",allow_privileged))
+
+
+def windows_madt() -> dict:
+    import ctypes as ct
+    from ctypes import wintypes as wt
+    api=ct.WinDLL("kernel32.dll",use_last_error=True,winmode=0x800).GetSystemFirmwareTable
+    api.argtypes=[wt.DWORD,wt.DWORD,ct.c_void_p,wt.DWORD]
+    api.restype=wt.UINT
+    provider=int.from_bytes(b"ACPI","big");tid=int.from_bytes(b"APIC","little")
+    n=api(provider,tid,None,0)
+    if not 44<=n<=4*1024*1024:raise ValueError("MADT unavailable")
+    b=ct.create_string_buffer(n)
+    if api(provider,tid,b,n)!=n:raise ValueError("MADT size changed")
+    return parse_madt(b.raw)

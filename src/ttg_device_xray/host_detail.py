@@ -28,7 +28,7 @@ def linux_firmware_bytes(path: Path, allow_privileged: bool = False) -> bytes:
         if not allow_privileged:
             raise
     path_str = str(path)
-    if not (path_str == "/sys/firmware/dmi/tables/DMI" or re.fullmatch(
+    if not (path_str in {"/sys/firmware/dmi/tables/DMI", "/sys/firmware/acpi/tables/APIC"} or re.fullmatch(
         r"/sys/firmware/acpi/tables/(?:dynamic/)?(?:DSDT|SSDT[0-9]*)", path_str
     )):
         raise ValueError("privileged firmware read outside allowed interface")
@@ -549,14 +549,17 @@ def linux_pinctrl(sys: Path=Path("/sys"), allow_privileged: bool=False) -> dict:
 def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = False) -> dict:
     methods = {}
     if system == "Windows":
-        methods = {"core_topology": windows_cores, "smbios_memory": windows_memory}
+        from .host_firmware import windows_madt
+        methods = {"core_topology": windows_cores, "smbios_memory": windows_memory,
+                   "interrupt_firmware": windows_madt}
     elif system == "Linux":
-        from .host_firmware import linux_uefi, linux_spd, linux_sensors, linux_devicetree
+        from .host_firmware import linux_uefi, linux_spd, linux_sensors, linux_devicetree, linux_madt
         methods = {"core_topology": lambda: linux_cores(sys),
                    "smbios_memory": lambda: parse_memory_table(linux_firmware_bytes(sys/"firmware/dmi/tables/DMI", allow_privileged)),
                    "bus_graph": lambda: linux_bus_graph(sys),
                    "allocated_resources": lambda: linux_resources(sys),
                    "irq_descriptors": lambda: linux_irq_map(sys),
+                   "interrupt_firmware": lambda: linux_madt(sys, allow_privileged),
                    "gpio_controllers": lambda: linux_gpio_inventory(sys),
                    "pinctrl": lambda: linux_pinctrl(sys),
                    "uefi_boot": lambda: linux_uefi(sys),

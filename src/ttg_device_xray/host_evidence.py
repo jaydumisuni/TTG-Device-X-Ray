@@ -222,14 +222,18 @@ def hardware_frontier(system: str, sections: dict, detail: dict) -> dict:
             if key in keys and type(irq) is int and irq>=0:
                 add({"domain":"windows_devnode","key":key},{"domain":"windows_irq","number":irq},
                     "os_allocated_irq","Windows resource inventory")
+    for row in det("interrupt_firmware").get("source_overrides",[]):
+        add({"domain":"firmware_isa_irq","number":row["source_irq"]},
+            {"domain":"firmware_global_system_interrupt","number":row["global_system_interrupt"]},
+            "madt_source_override","ACPI MADT declaration")
     # Edges from different domains are never joined by equal integers.
-    return {"schema":"ttg.xray.hardware-frontier.v1",
+    return {"schema":"ttg.xray.hardware-frontier.v2",
             "memory":{"reported_populated_slots":reported_count,"direct_spd_endpoints":observed,
                       "unresolved_reported_slot_count":reported_count,
                       "physical_coverage_proven":False,
                       "next_evidence":"exact slot-to-endpoint mapping and accessible read-only SPD interfaces",
                       "route_attempts":spd.get("attempts",[])},
-            "interrupts":{"edges":edges,"truncated":truncated,"physical_pin_routing_proven":False,
+            "interrupts":{"edges":edges,"truncated":truncated,"firmware_controller_count":len(det("interrupt_firmware").get("controllers",[])),"physical_pin_routing_proven":False,
                           "next_evidence":"explicit controller identity and domain translation witness; board wiring separate"},
             "platform":{"physical_platform_proven":False,
                         "next_evidence":"independent generation-bound native/guest/physical qualification record"},
@@ -276,7 +280,13 @@ def verify(report: dict, archive: Path | None = None) -> dict:
     if hash_value(hashes)!=generation.get("sha256"):
         raise ValueError("invalid source generation digest")
     if "hardware_frontier" in body:
-        if hardware_frontier(body["system"],body["sections"],body["detail"])!=body["hardware_frontier"]:
+        derived=hardware_frontier(body["system"],body["sections"],body["detail"])
+        if body["hardware_frontier"].get("schema")=="ttg.xray.hardware-frontier.v1":
+            if "interrupt_firmware" in body["detail"]:
+                raise ValueError("legacy frontier cannot contain new firmware evidence")
+            derived["schema"]="ttg.xray.hardware-frontier.v1"
+            derived["interrupts"].pop("firmware_controller_count")
+        if derived!=body["hardware_frontier"]:
             raise ValueError("derived hardware frontier mismatch")
         runtime=body.get("runtime_observation",{})
         if (runtime.get("system")!=body["system"] or runtime.get("physical_platform_proven") is not False

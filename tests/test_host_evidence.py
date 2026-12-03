@@ -73,3 +73,13 @@ def test_frontier_rejects_self_claimed_physical_qualification():
     r["hardware_frontier"]["memory"]["physical_coverage_proven"]=True
     r["evidence_sha256"]=hash_value(r)
     with pytest.raises(ValueError):verify(r)
+
+
+def test_madt_typed_edges_do_not_establish_physical_pin():
+    from ttg_device_xray.host_evidence import hardware_frontier
+    detail={"interrupt_firmware":{"data":{"controllers":[{"id":0}],"source_overrides":[{"source_irq":0,"global_system_interrupt":2}]}}}
+    r=hardware_frontier("Linux",{},detail)["interrupts"]
+    assert r["firmware_controller_count"]==1
+    assert r["edges"][0]["from"]["domain"]=="firmware_isa_irq"
+    assert r["edges"][0]["to"]["domain"]=="firmware_global_system_interrupt"
+    assert not r["physical_pin_routing_proven"]
