@@ -49,11 +49,40 @@ def linux_firmware_bytes(path: Path, allow_privileged: bool = False) -> bytes:
     return result.stdout
 
 
+def _firmware_memory_mapping(arrays: list, modules: list, array_maps: list, device_maps: list) -> dict:
+    """Resolve firmware declarations, not measured address routing or channel state."""
+    by_array = {a["handle"]: a for a in arrays}
+    by_module = {m["handle"]: m for m in modules}
+    by_map = {m["handle"]: m for m in array_maps}
+    for row in array_maps:
+        row["reference_resolved"] = row["array_handle"] in by_array and row["address_range"] is not None
+    for row in device_maps:
+        parent = by_map.get(row["array_map_handle"])
+        module = by_module.get(row["device_handle"])
+        region = row["address_range"]
+        parent_region = parent["address_range"] if parent else None
+        row["reference_resolved"] = bool(
+            parent and parent["reference_resolved"] and module
+            and module["populated"] is True and module["array_handle"] == parent["array_handle"]
+            and region and parent_region
+            and parent_region["start_bytes"] <= region["start_bytes"] < region["end_exclusive_bytes"] <= parent_region["end_exclusive_bytes"])
+    populated = {m["handle"] for m in modules if m["populated"] is True}
+    covered = {r["device_handle"] for r in device_maps if r["reference_resolved"]}
+    complete = bool(populated and populated == covered and array_maps and device_maps
+                    and all(r["reference_resolved"] for r in array_maps + device_maps))
+    return {"status": "observed" if complete else "partial" if array_maps or device_maps else "unavailable",
+            "source_kind": "SMBIOS types 19/20 firmware declarations",
+            "array_maps": array_maps, "device_maps": device_maps,
+            "unmapped_populated_handles": sorted(populated-covered),
+            "live_channel_configuration_proven": False,
+            "physical_address_routing_proven": False}
+
+
 def parse_memory_table(raw: bytes) -> dict:
-    """Decode only SMBIOS types 16/17; never emit serials, UUIDs or asset tags."""
+    """Decode SMBIOS types 16/17/19/20; never emit serials, UUIDs or asset tags."""
     if not 6 <= len(raw) <= LIMIT:
         raise ValueError("SMBIOS size outside bound")
-    arrays, modules = [], []
+    arrays, modules, array_maps, device_maps = [], [], [], []
     handles = set()
     pos = 0
     end_seen = False
@@ -117,6 +146,36 @@ def parse_memory_table(raw: bytes) -> dict:
                 "part_number": string(26), "speed_mt_s": speed(21, 84),
                 "configured_speed_mt_s": speed(32, 88), "configured_voltage_mv": number(38, 2) or None,
             })
+        elif typ in (19, 20):
+            minimum = 15 if typ == 19 else 19
+            if length < minimum:
+                raise ValueError("short SMBIOS memory mapping")
+            start, end = number(4, 4), number(8, 4)
+            extended = start == end == 0xffffffff
+            if extended:
+                start = number(minimum, 8)
+                end = number(minimum+8, 8)
+                unit = 1
+            else:
+                unit = 1024
+                if start == 0xffffffff or end == 0xffffffff:
+                    start = end = None
+            region = ({"start_bytes": start*unit, "end_exclusive_bytes": (end+1)*unit}
+                      if start is not None and end is not None and start <= end
+                      and (end+1)*unit <= 1 << 64 else None)
+            row = {"handle": handle, "address_range": region,
+                   "address_encoding": "extended_bytes" if extended else "legacy_kib"}
+            if typ == 19:
+                width = number(14, 1)
+                array_maps.append({**row, "array_handle": number(12, 2),
+                                   "partition_width": width if width not in (0, 255) else None})
+            else:
+                position, depth, partition = number(17, 1), number(18, 1), number(16, 1)
+                device_maps.append({**row, "device_handle": number(12, 2),
+                                    "array_map_handle": number(14, 2),
+                                    "partition_row_position": partition if partition not in (0, 255) else None,
+                                    "interleave_position": position if position != 255 else None,
+                                    "interleaved_data_depth": depth if depth != 255 else None})
         pos = stop+2
         if typ == 127:
             end_seen = True
@@ -125,6 +184,7 @@ def parse_memory_table(raw: bytes) -> dict:
         raise ValueError("SMBIOS end marker absent or record bound exceeded")
     orphan = [x["handle"] for x in modules if x["array_handle"] not in {a["handle"] for a in arrays}]
     return {"arrays": arrays, "modules": modules, "orphan_modules": orphan,
+            "firmware_address_map": _firmware_memory_mapping(arrays, modules, array_maps, device_maps),
             "total_known_bytes": sum(x["capacity_bytes"] or 0 for x in modules),
             "source_kind": "firmware-reported SMBIOS, not direct SPD",
             "direct_spd_read": False}

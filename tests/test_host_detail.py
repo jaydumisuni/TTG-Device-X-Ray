@@ -164,3 +164,36 @@ def test_firmware_rank_and_width_evidence():
     b=bytearray(21);b[0]=17;b[1]=21;b[12:14]=(8192).to_bytes(2,"little")
     row=parse_memory_table(bytes(b)+b"\x00\x00"+b"\x7f\x04\xff\xff\x00\x00")["modules"][0]
     assert row["firmware_reported_ranks"] is None
+
+def test_firmware_memory_address_mapping():
+    raw=record(16,23,1,fields=((7,4,0x80000000),(15,8,64*1024**3),(13,2,2)))
+    raw+=record(17,21,2,fields=((4,2,1),(12,2,32768)))
+    raw+=record(17,21,3,fields=((4,2,1),(12,2,16384)))
+    raw+=record(19,15,4,fields=((4,4,0),(8,4,48*1024**2-1),(12,2,1),(14,1,2)))
+    raw+=record(20,19,5,fields=((4,4,0),(8,4,32*1024**2-1),(12,2,2),(14,2,4),(16,1,255),(17,1,1),(18,1,1)))
+    raw+=record(20,19,6,fields=((4,4,32*1024**2),(8,4,48*1024**2-1),(12,2,3),(14,2,4),(16,1,255),(17,1,2),(18,1,1)))
+    r=parse_memory_table(raw+record(127,4,0xffff))["firmware_address_map"]
+    assert r["status"]=="observed" and r["array_maps"][0]["partition_width"]==2
+    assert r["device_maps"][0]["address_range"]=={"start_bytes":0,"end_exclusive_bytes":32*1024**3}
+    assert [m["interleave_position"] for m in r["device_maps"]]==[1,2]
+    assert r["device_maps"][0]["partition_row_position"] is None
+    assert r["unmapped_populated_handles"]==[]
+    assert not r["live_channel_configuration_proven"] and not r["physical_address_routing_proven"]
+
+def test_firmware_memory_address_mapping_extended_and_unresolved():
+    raw=record(16,15,1,fields=((7,4,1024),(13,2,1)))
+    raw+=record(17,21,2,fields=((4,2,1),(12,2,1024)))
+    raw+=record(19,31,3,fields=((4,4,0xffffffff),(8,4,0xffffffff),(12,2,1),(14,1,255),(15,8,0x100000000),(23,8,0x13fffffff)))
+    for fields, resolved in [
+        (((4,4,0xffffffff),(8,4,0xffffffff),(12,2,2),(14,2,3),(16,1,255),(17,1,255),(18,1,255),(19,8,0x100000000),(27,8,0x13fffffff)),True),
+        (((4,4,0xffffffff),(8,4,0xffffffff),(12,2,9),(14,2,3),(19,8,0x100000000),(27,8,0x13fffffff)),False),
+        (((4,4,0xffffffff),(8,4,0xffffffff),(12,2,2),(14,2,3),(19,8,0x100000000),(27,8,0x140000000)),False),
+        (((4,4,0xffffffff),(8,4,0),(12,2,2),(14,2,3)),False),
+    ]:
+        r=parse_memory_table(raw+record(20,35,4,fields=fields)+record(127,4,0xffff))["firmware_address_map"]
+        assert r["device_maps"][0]["reference_resolved"] is resolved
+        assert r["status"]==("observed" if resolved else "partial")
+        assert not r["live_channel_configuration_proven"]
+        if resolved: assert r["device_maps"][0]["interleave_position"] is None
+    r=parse_memory_table(record(17,21,2,fields=((12,2,1024),))+record(127,4,0xffff))["firmware_address_map"]
+    assert r["status"]=="unavailable" and r["unmapped_populated_handles"]==[2]
