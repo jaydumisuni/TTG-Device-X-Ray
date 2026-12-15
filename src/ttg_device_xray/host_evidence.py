@@ -27,7 +27,7 @@ def hash_value(value: object) -> str:
 
 def source_generation() -> dict:
     root = Path(__file__).resolve().parent
-    names = ("host_hardware.py", "host_detail.py", "host_evidence.py", "host_firmware.py", "host_darwin.py", "host_checkpoint.py", "host_live.py", "host_acpi.py", "host_correlate.py", "host_refresh.py", "cli.py", "command.py")
+    names = ("host_hardware.py", "host_detail.py", "host_evidence.py", "host_firmware.py", "host_pawnio.py", "host_darwin.py", "host_checkpoint.py", "host_live.py", "host_acpi.py", "host_correlate.py", "host_refresh.py", "cli.py", "command.py")
     hashes = {name: sha256((root/name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for name in names}
     return {"files": hashes, "sha256": hash_value(hashes), "scope": "host scanner source files with LF-normalized line endings"}
 
@@ -273,9 +273,13 @@ def verify(report: dict, archive: Path | None = None) -> dict:
     if not isinstance(generation,dict) or not isinstance(generation.get("files"),dict):
         raise ValueError("missing source binding")
     hashes=generation["files"]
-    required={"host_hardware.py","host_detail.py","host_evidence.py","host_firmware.py","host_darwin.py","host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py","cli.py","command.py"}
-    previous = required - {"host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py"}
-    if set(hashes) not in (required, previous, required-{"host_refresh.py"}, required-{"host_correlate.py","host_refresh.py"}, previous-{"host_darwin.py"}) or any(not isinstance(v,str) or not HEX.fullmatch(v) for v in hashes.values()):
+    legacy={"host_hardware.py","host_detail.py","host_evidence.py","host_firmware.py","host_darwin.py","host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py","cli.py","command.py"}
+    current = legacy | {"host_pawnio.py"}
+    previous = legacy - {"host_checkpoint.py","host_live.py","host_acpi.py","host_correlate.py","host_refresh.py"}
+    admitted = {frozenset(x) for x in (
+        current, legacy, previous, legacy-{"host_refresh.py"},
+        legacy-{"host_correlate.py","host_refresh.py"}, previous-{"host_darwin.py"})}
+    if frozenset(hashes) not in admitted or any(not isinstance(v,str) or not HEX.fullmatch(v) for v in hashes.values()):
         raise ValueError("invalid source file digests")
     if hash_value(hashes)!=generation.get("sha256"):
         raise ValueError("invalid source generation digest")

@@ -616,7 +616,7 @@ def linux_pinctrl(sys: Path=Path("/sys"), allow_privileged: bool=False) -> dict:
             "physical_pin_routing_proven":False,"privileged_reads_requested":allow_privileged}
 
 
-def memory_timing_domains(memory: dict, spd: dict) -> dict:
+def memory_timing_domains(memory: dict, spd: dict, live: dict | None = None) -> dict:
     """Keep module-rated limits, firmware configuration and live timing disjoint."""
     def positive_rate(value):
         return value if type(value) is int and value > 0 else None
@@ -634,11 +634,24 @@ def memory_timing_domains(memory: dict, spd: dict) -> dict:
             continue
         factory.append({"endpoint": key, "part_number": module.get("part_number"),
                         "factory_timing": timing, "physical_slot_proven": False})
-    return {"status": "partial" if firmware or factory else "unavailable",
-            "firmware_reported": firmware, "factory_spd": factory,
-            "live_controller": {"status": "unavailable", "reason": "no admitted live controller timing observation",
-                                "transfer_rate_mt_s": None, "timings_cycles": None},
-            "physical_slot_binding_proven": False,
+    live_controller = {"status": "unavailable", "reason": "no admitted live controller timing observation",
+                       "clock_mhz": None, "transfer_rate_mt_s": None, "active_memory_channels": None,
+                       "active_timing_banks": []}
+    if isinstance(live, dict) and live.get("status") == "observed":
+        live_controller = {
+            "status": "observed",
+            "memory_type": live.get("memory_type"),
+            "clock_mhz": live.get("clock_mhz"),
+            "transfer_rate_mt_s": live.get("transfer_rate_mt_s"),
+            "active_controller_count": live.get("active_controller_count"),
+            "active_memory_channels": live.get("active_memory_channels"),
+            "active_timing_banks": live.get("active_timing_banks", []),
+            "active_channel_method": live.get("active_channel_method"),
+        }
+    status = "observed" if live_controller["status"] == "observed" and factory else (
+             "partial" if firmware or factory or live_controller["status"] == "observed" else "unavailable")
+    return {"status": status, "firmware_reported": firmware, "factory_spd": factory,
+            "live_controller": live_controller, "physical_slot_binding_proven": False,
             "scope": "separate evidence domains; no firmware or factory rate promoted to live measurement"}
 
 
@@ -682,9 +695,19 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
         except (ValueError,KeyError,TypeError):
             result["irq_resource_correlation"]={"status":"unavailable","data":None}
     if system=="Windows":
-        result["direct_spd"]={"status":"unavailable","data":{"modules":[],
-            "reason":"no admitted native direct SPD provider; SMBIOS is not SPD",
-            "physical_coverage_proven":False}}
+        try:
+            from .host_pawnio import windows_pawnio_memory
+            pawnio = windows_pawnio_memory()
+            direct = {k: v for k, v in pawnio.items() if k != "live_controller"}
+            result["direct_spd"] = {"status": pawnio.get("status", "partial"), "data": direct}
+            live = pawnio.get("live_controller") or {}
+            result["memory_controller_live"] = {"status": live.get("status", "unavailable"),
+                                                "data": live if live else None}
+        except (OSError, ValueError, AttributeError, RuntimeError, TimeoutError):
+            result["direct_spd"]={"status":"unavailable","data":{"modules":[],
+                "reason":"no admitted native direct SPD provider; SMBIOS is not SPD",
+                "physical_coverage_proven":False}}
+            result["memory_controller_live"]={"status":"unavailable","data":None}
     if system in {"Windows","Linux"}:
         memory=result.get("smbios_memory",{}).get("data") or {}
         spd=result.get("direct_spd",{})
@@ -705,7 +728,8 @@ def capture(system: str, sys: Path = Path("/sys"), allow_privileged: bool = Fals
                 evidence["status"]="partial"
     if system in {"Windows", "Linux"}:
         domains = memory_timing_domains(result.get("smbios_memory", {}).get("data") or {},
-                                        result.get("direct_spd", {}).get("data") or {})
+                                        result.get("direct_spd", {}).get("data") or {},
+                                        result.get("memory_controller_live", {}).get("data") or {})
         result["memory_timing_domains"] = {"status": domains["status"], "data": domains}
     from .host_live import capture as capture_live
     result.update(capture_live(system, sys))

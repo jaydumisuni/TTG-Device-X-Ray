@@ -197,3 +197,22 @@ def test_firmware_memory_address_mapping_extended_and_unresolved():
         if resolved: assert r["device_maps"][0]["interleave_position"] is None
     r=parse_memory_table(record(17,21,2,fields=((12,2,1024),))+record(127,4,0xffff))["firmware_address_map"]
     assert r["status"]=="unavailable" and r["unmapped_populated_handles"]==[2]
+
+def test_typed_memory_timing_domains_accepts_admitted_live_controller():
+    from ttg_device_xray.host_detail import memory_timing_domains
+    memory={"modules":[{"handle":1,"locator":"DIMM A","populated":True,
+                       "speed_mt_s":3200,"configured_speed_mt_s":3200}]}
+    factory={"source":"CRC","limits_ps":{"taa_min":13750}}
+    spd={"modules":[{"i2c_device":"smbus:0","base_crc_verified":True,
+                     "part_number":"TEST","factory_timing":factory}]}
+    live={"status":"observed","memory_type":"DDR4","clock_mhz":1596.176,
+          "transfer_rate_mt_s":3192.352,"active_controller_count":2,
+          "active_memory_channels":2,
+          "active_timing_banks":[{"controller":0,"bank":0,"tCL":22}],
+          "active_channel_method":"cross-domain"}
+    row=memory_timing_domains(memory,spd,live)
+    assert row["status"]=="observed"
+    assert row["live_controller"]["clock_mhz"]==1596.176
+    assert row["live_controller"]["active_memory_channels"]==2
+    assert row["firmware_reported"][0]["firmware_configured_speed_mt_s"]==3200
+    assert row["factory_spd"][0]["factory_timing"] is factory
