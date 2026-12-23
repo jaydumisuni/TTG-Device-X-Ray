@@ -29,7 +29,8 @@ class CommandRunner:
             # The native scanner uses signing keys only in its own process.
             # Never inherit signer credentials into adb/fastboot/custom helpers.
             child_env = {
-                key: value for key, value in os.environ.items()
+                key: value
+                for key, value in os.environ.items()
                 if key not in {"TTG_XRAY_SIGNING_KEY", "TTG_XRAY_SIGNING_KEY_ID"}
             }
             result = subprocess.run(

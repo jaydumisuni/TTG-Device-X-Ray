@@ -19,7 +19,6 @@ def _write(path: Path, text: str = "") -> None:
     path.write_text(text, encoding="utf-8")
 
 
-
 def _axml_string_pool(strings: list[str]) -> bytes:
     payload = bytearray()
     offsets: list[int] = []
@@ -99,6 +98,7 @@ def _write_overlay_apk(path: Path, package: str, target: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("AndroidManifest.xml", axml)
+
 
 def _global_tree(root: Path) -> Path:
     _write(

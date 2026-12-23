@@ -1,4 +1,5 @@
 """Model-independent X-Ray USB inventory and evidence/candidate separation."""
+
 from __future__ import annotations
 
 import json
@@ -32,11 +33,13 @@ class Runner:
         )
 
 
-def pnp(vid="F00D", pid="BEEF", name="Unknown Hardware (COM13)", cls="Ports",
-        present=True):
+def pnp(vid="F00D", pid="BEEF", name="Unknown Hardware (COM13)", cls="Ports", present=True):
     return {
         "InstanceId": f"USB\\VID_{vid}&PID_{pid}\\LAB000",
-        "Name": name, "Class": cls, "Status": "OK", "Present": present,
+        "Name": name,
+        "Class": cls,
+        "Status": "OK",
+        "Present": present,
     }
 
 
@@ -82,9 +85,7 @@ def test_unknown_vendor_usb_can_be_explicitly_selected_without_protocol_inferenc
     device = pnp("C0DE", "2026", "Vendor-specific USB interface", "USB")
     generic = UniversalUsbProbe(Runner(device)).probe()[0]
     assert generic.capabilities["usb_present"] and not generic.connected
-    selected = UniversalUsbProbe(
-        Runner(device), target_usb=("c0de:2026",)
-    ).probe()[0]
+    selected = UniversalUsbProbe(Runner(device), target_usb=("c0de:2026",)).probe()[0]
     assert selected.connected
     assert selected.capabilities["selected_explicitly"] is True
     assert selected.capabilities["protocol_verified"] is False
@@ -99,18 +100,19 @@ def test_unknown_vendor_usb_can_be_explicitly_selected_without_protocol_inferenc
 
 
 def test_invalid_selector_is_rejected_before_device_probing():
-    for selector in ("C0DE", "C0DE:2026;del all", "0xC0DE:2026", "",
-                     "12345:6789"):
+    for selector in ("C0DE", "C0DE:2026;del all", "0xC0DE:2026", "", "12345:6789"):
         with pytest.raises(ValueError, match="VID:PID"):
             UniversalUsbProbe(Runner([]), target_usb=(selector,))
 
 
 def test_linux_lists_all_usb_inventory_and_explicitly_targets_unknown():
-    listing = "\n".join([
-        "Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub",
-        "Bus 001 Device 002: ID 1234:ABCD Unrecognized service hardware",
-        "Bus 001 Device 003: ID 9876:1234 USB camera",
-    ])
+    listing = "\n".join(
+        [
+            "Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub",
+            "Bus 001 Device 002: ID 1234:ABCD Unrecognized service hardware",
+            "Bus 001 Device 003: ID 9876:1234 USB camera",
+        ]
+    )
     inventory = UniversalUsbProbe(Runner(listing, platform="linux")).probe()
     assert len(inventory) == 3
     assert all(item.capabilities["usb_present"] for item in inventory)
@@ -135,7 +137,9 @@ def test_inventory_observation_can_link_to_protocol_probe_by_exact_pnp_identity(
     item = UniversalUsbProbe(Runner(pnp())).probe()[0]
     specialist = TransportObservation(
         transport=TransportKind.QUALCOMM_EDL,
-        available=True, connected=True, mode="edl",
+        available=True,
+        connected=True,
+        mode="edl",
         identifiers={"pnp_device_id": item.identifiers["pnp_device_id"]},
     )
     groups = ObservationGrouper.group([item, specialist])
@@ -145,9 +149,15 @@ def test_inventory_observation_can_link_to_protocol_probe_by_exact_pnp_identity(
 
 
 def test_cli_supports_manual_usb_targeting_and_hides_raw_device_id():
-    args = build_parser().parse_args([
-        "scan", "--target-usb", "C0DE:2026", "--target-usb", "F00D:BEEF",
-    ])
+    args = build_parser().parse_args(
+        [
+            "scan",
+            "--target-usb",
+            "C0DE:2026",
+            "--target-usb",
+            "F00D:BEEF",
+        ]
+    )
     assert args.target_usb == ["C0DE:2026", "F00D:BEEF"]
     item = UniversalUsbProbe(Runner(pnp())).probe()[0]
     compact = _diagnostic_observation(item)
@@ -176,7 +186,8 @@ def test_identical_vid_pid_devices_are_separately_selectable_by_hashed_token():
 def test_invalid_inventory_token_fails_closed():
     with pytest.raises(ValueError, match="16-digit inventory ID"):
         UniversalUsbProbe(
-            Runner([pnp()]), target_device=("not-an-id",),
+            Runner([pnp()]),
+            target_device=("not-an-id",),
         )
 
 
@@ -193,8 +204,7 @@ def test_windows_get_cim_fallback_is_present_and_does_not_open_devices():
 
 def test_truncated_inventory_is_disclosed_in_capabilities():
     records = [
-        {**pnp("F00D", "BEEF", cls="Camera"),
-         "InstanceId": f"USB\\VID_F00D&PID_BEEF\\LAB{i}"}
+        {**pnp("F00D", "BEEF", cls="Camera"), "InstanceId": f"USB\\VID_F00D&PID_BEEF\\LAB{i}"}
         for i in range(260)
     ]
     inventory = UniversalUsbProbe(Runner(records)).probe()

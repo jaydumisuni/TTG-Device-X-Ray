@@ -14,8 +14,9 @@ from ..models import TransportKind, TransportObservation
 class FastbootProbe:
     name = "fastboot"
 
-    def __init__(self, runner: Runner, *, deep: bool = False,
-                 readback_root: Path | None = None) -> None:
+    def __init__(
+        self, runner: Runner, *, deep: bool = False, readback_root: Path | None = None
+    ) -> None:
         self.runner = runner
         self.deep = deep
         self.readback_root = readback_root
@@ -39,40 +40,54 @@ class FastbootProbe:
             if not parts:
                 continue
             serial = parts[0]
-            all_vars = self.runner.run(
-                ["fastboot", "-s", serial, "getvar", "all"], timeout=30
-            )
+            all_vars = self.runner.run(["fastboot", "-s", serial, "getvar", "all"], timeout=30)
             combined = "\n".join([all_vars.stdout, all_vars.stderr])
             identifiers, partitions = self._parse_vars(combined)
             commands = [listing, all_vars]
             if self.deep:
                 fetch = self.runner.run(["fastboot", "-s", serial, "getvar", "max-fetch-size"])
                 commands.append(fetch)
-                match = re.search(r"max-fetch-size:[ \t]*(0x[0-9a-fA-F]+|[0-9]+)",
-                                  fetch.stdout + "\n" + fetch.stderr)
-                if (fetch.return_code == 0 and match
-                        and int(match.group(1), 16 if match.group(1).startswith("0x") else 10)):
+                match = re.search(
+                    r"max-fetch-size:[ \t]*(0x[0-9a-fA-F]+|[0-9]+)",
+                    fetch.stdout + "\n" + fetch.stderr,
+                )
+                if (
+                    fetch.return_code == 0
+                    and match
+                    and int(match.group(1), 16 if match.group(1).startswith("0x") else 10)
+                ):
                     identifiers["max-fetch-size"] = match.group(1)
                 if not identifiers.get("model"):
                     model = self.runner.run(["fastboot", "-s", serial, "oem", "get-product-model"])
                     commands.append(model)
-                    m = re.search(r"\(bootloader\)\s+HUAWEI\s+([A-Z0-9-]+)",
-                                  model.stdout + "\n" + model.stderr, re.I)
+                    m = re.search(
+                        r"\(bootloader\)\s+HUAWEI\s+([A-Z0-9-]+)",
+                        model.stdout + "\n" + model.stderr,
+                        re.I,
+                    )
                     if model.return_code == 0 and m:
-                        identifiers.update(brand="Huawei", model=m.group(1),
-                                           chipset=identifiers.get("product", ""))
+                        identifiers.update(
+                            brand="Huawei", model=m.group(1), chipset=identifiers.get("product", "")
+                        )
                         build = self.runner.run(
-                            ["fastboot", "-s", serial, "oem", "get-build-number"])
+                            ["fastboot", "-s", serial, "oem", "get-build-number"]
+                        )
                         info = self.runner.run(["fastboot", "-s", serial, "oem", "get-bootinfo"])
                         commands.extend([build, info])
-                        b = re.search(r"\(bootloader\)\s+([A-Z0-9][A-Z0-9()._-]+)",
-                                      build.stdout + "\n" + build.stderr, re.I)
+                        b = re.search(
+                            r"\(bootloader\)\s+([A-Z0-9][A-Z0-9()._-]+)",
+                            build.stdout + "\n" + build.stderr,
+                            re.I,
+                        )
                         if build.return_code == 0 and b:
                             identifiers["build"] = b.group(1)
-                        lock = re.search(r"Lock state is (unlock|lock)\b",
-                                         info.stdout + "\n" + info.stderr, re.I)
+                        lock = re.search(
+                            r"Lock state is (unlock|lock)\b", info.stdout + "\n" + info.stderr, re.I
+                        )
                         if info.return_code == 0 and lock:
-                            identifiers["unlocked"] = "yes" if lock.group(1).lower() == "unlock" else "no"
+                            identifiers["unlocked"] = (
+                                "yes" if lock.group(1).lower() == "unlock" else "no"
+                            )
             integrity: list[dict[str, Any]] = []
             if self.deep and self.readback_root is not None and identifiers.get("max-fetch-size"):
                 integrity = self._readback(serial, partitions, commands)
@@ -113,8 +128,9 @@ class FastbootProbe:
             )
         return observations
 
-    def _readback(self, serial: str, partitions: list[dict[str, Any]],
-                  commands: list[Any]) -> list[dict[str, Any]]:
+    def _readback(
+        self, serial: str, partitions: list[dict[str, Any]], commands: list[Any]
+    ) -> list[dict[str, Any]]:
         # Explicit deep scan only, allow-listed boot-chain images, known size <=128 MiB.
         # Scratch lives under the requested project evidence root, never a global temp.
         assert self.readback_root is not None
@@ -123,8 +139,7 @@ class FastbootProbe:
         with TemporaryDirectory(prefix=".readback-", dir=self.readback_root) as tmp:
             for p in partitions:
                 name, size = p.get("name"), p.get("size_bytes", 0)
-                if name not in {"boot", "boot_a", "boot_b", "recovery",
-                                "recovery_a", "recovery_b"}:
+                if name not in {"boot", "boot_a", "boot_b", "recovery", "recovery_a", "recovery_b"}:
                     continue
                 if not isinstance(size, int) or not 0 < size <= 128 * 1024 * 1024:
                     continue
@@ -133,10 +148,8 @@ class FastbootProbe:
                     ["fastboot", "-s", serial, "fetch", name, str(path)], timeout=90
                 )
                 commands.append(evidence)
-                row = {"name": name, "kind": "boot", "size_bytes": size,
-                       "source": "fastboot-fetch"}
-                if (evidence.return_code == 0 and path.is_file()
-                        and path.stat().st_size == size):
+                row = {"name": name, "kind": "boot", "size_bytes": size, "source": "fastboot-fetch"}
+                if evidence.return_code == 0 and path.is_file() and path.stat().st_size == size:
                     row.update(inspect_partition(path, "boot"))
                     row["scope"] = "DEVICE_PARTITION_READBACK"
                 else:
@@ -179,18 +192,18 @@ class FastbootProbe:
                 if ":" not in remainder:
                     continue
                 name, value = remainder.split(":", 1)
-                partition_values.setdefault(name.strip(), {"name": name.strip()})[
-                    "size_bytes"
-                ] = cls._parse_size(value.strip())
+                partition_values.setdefault(name.strip(), {"name": name.strip()})["size_bytes"] = (
+                    cls._parse_size(value.strip())
+                )
                 continue
             if line.startswith("partition-type:"):
                 remainder = line.removeprefix("partition-type:")
                 if ":" not in remainder:
                     continue
                 name, value = remainder.split(":", 1)
-                partition_values.setdefault(name.strip(), {"name": name.strip()})[
-                    "filesystem"
-                ] = value.strip()
+                partition_values.setdefault(name.strip(), {"name": name.strip()})["filesystem"] = (
+                    value.strip()
+                )
                 continue
             key, value = line.split(":", 1)
             key = key.strip()

@@ -50,14 +50,14 @@ class AdbProbe:
         "treble": "ro.treble.enabled",
     }
 
-    PARTITION_SCRIPT = r'''for p in /dev/block/by-name/*; do
+    PARTITION_SCRIPT = r"""for p in /dev/block/by-name/*; do
 n=${p##*/}; t=$(readlink -f "$p" 2>/dev/null); [ -n "$t" ] || continue
 b=${t##*/}; s=$(cat "/sys/class/block/$b/size" 2>/dev/null); l=$(cat "/sys/class/block/$b/queue/logical_block_size" 2>/dev/null); r=$(cat "/sys/class/block/$b/ro" 2>/dev/null)
 if [ -z "$s" ] && command -v blockdev >/dev/null 2>&1; then bytes=$(blockdev --getsize64 "$t" 2>/dev/null); case "$bytes" in ''|*[!0-9]*) ;; *) s=$((bytes / 512));; esac; fi
 printf '%s|%s|%s|%s|%s|%s\n' "$n" "$p" "$t" "$s" "$l" "$r"
-done'''
+done"""
 
-    STORAGE_SCRIPT = r'''for p in /sys/class/block/*; do
+    STORAGE_SCRIPT = r"""for p in /sys/class/block/*; do
 [ -e "$p" ] || continue; b=${p##*/}
 [ -e "$p/partition" ] && continue
 case "$b" in loop*|ram*|zram*|dm-*|sr*) continue;; esac
@@ -66,7 +66,7 @@ l=$(cat "$p/queue/logical_block_size" 2>/dev/null)
 m=$(cat "$p/device/model" 2>/dev/null || cat "$p/device/name" 2>/dev/null); m=$(printf '%s' "$m" | tr '\n' ' ')
 t=$(cat "$p/device/type" 2>/dev/null)
 printf '%s|%s|%s|%s|%s\n' "$b" "$s" "$l" "$m" "$t"
-done'''
+done"""
 
     def __init__(self, runner: Runner, *, deep: bool = False) -> None:
         self.runner = runner
@@ -128,12 +128,8 @@ done'''
                     "authorized": True,
                     "shell_root": "uid=0" in shell_id.stdout,
                     "su_root": su_id.return_code == 0 and "uid=0" in su_id.stdout,
-                    "verified_boot_state": observation.identifiers.get(
-                        "verified_boot_state", ""
-                    ),
-                    "bootloader_locked": self._bootloader_locked(
-                        observation.identifiers
-                    ),
+                    "verified_boot_state": observation.identifiers.get("verified_boot_state", ""),
+                    "bootloader_locked": self._bootloader_locked(observation.identifiers),
                 }
             )
 
@@ -142,9 +138,7 @@ done'''
             )
             observation.commands.append(partition_evidence)
             if partition_evidence.return_code == 0 and partition_evidence.stdout:
-                observation.partitions = self._parse_partition_inventory(
-                    partition_evidence.stdout
-                )
+                observation.partitions = self._parse_partition_inventory(partition_evidence.stdout)
             else:
                 by_name = self._adb(serial, "shell", "ls", "-l", "/dev/block/by-name")
                 observation.commands.append(by_name)
@@ -153,9 +147,7 @@ done'''
                 else:
                     observation.warnings.append("/dev/block/by-name was not readable")
 
-            storage_evidence = self._adb(
-                serial, "shell", "sh", "-c", self.STORAGE_SCRIPT
-            )
+            storage_evidence = self._adb(serial, "shell", "sh", "-c", self.STORAGE_SCRIPT)
             observation.commands.append(storage_evidence)
             storage = self._parse_storage_inventory(storage_evidence.stdout)
             if storage:
@@ -198,7 +190,9 @@ done'''
                 health = self._adb(serial, "shell", "sh", "-c", HEALTH_SCRIPT)
                 errors = self._adb(serial, "shell", "sh", "-c", ERROR_SCRIPT)
                 observation.commands.extend([health, errors])
-                parsed = parse_health(health.stdout) if health.return_code == 0 else parse_health("")
+                parsed = (
+                    parse_health(health.stdout) if health.return_code == 0 else parse_health("")
+                )
                 observation.capabilities["deep_storage"] = parsed
                 observation.capabilities["deep_errors"] = (
                     classify_errors(errors.stdout) if errors.return_code == 0 else []
@@ -209,9 +203,7 @@ done'''
                     serial, observation
                 )
                 for partition in observation.partitions:
-                    start = parsed["physical_start_sectors_512"].get(
-                        partition.get("block_device")
-                    )
+                    start = parsed["physical_start_sectors_512"].get(partition.get("block_device"))
                     if start is not None:
                         partition["start_sector_512"] = start
                         partition["start_offset_bytes"] = start * 512
@@ -243,9 +235,20 @@ done'''
         results = []
         for partition in observation.partitions:
             name = partition.get("name", "")
-            if name not in {"boot", "boot_a", "boot_b", "recovery", "recovery_a",
-                            "recovery_b", "system", "system_a", "system_b", "vendor",
-                            "vendor_a", "vendor_b"}:
+            if name not in {
+                "boot",
+                "boot_a",
+                "boot_b",
+                "recovery",
+                "recovery_a",
+                "recovery_b",
+                "system",
+                "system_a",
+                "system_b",
+                "vendor",
+                "vendor_a",
+                "vendor_b",
+            }:
                 continue
             target = partition.get("target", "")
             size = partition.get("size_bytes", 0)
@@ -298,9 +301,26 @@ done'''
     def _risk_for_partition(name: str) -> str:
         base = name.removesuffix("_a").removesuffix("_b").lower()
         critical = {
-            "preloader", "xbl", "xbl_config", "abl", "bootloader", "lk",
-            "gpt", "pgpt", "sgpt", "proinfo", "nvram", "nvdata", "persist",
-            "efs", "modem", "md1img", "super", "vbmeta", "boot", "vendor_boot",
+            "preloader",
+            "xbl",
+            "xbl_config",
+            "abl",
+            "bootloader",
+            "lk",
+            "gpt",
+            "pgpt",
+            "sgpt",
+            "proinfo",
+            "nvram",
+            "nvdata",
+            "persist",
+            "efs",
+            "modem",
+            "md1img",
+            "super",
+            "vbmeta",
+            "boot",
+            "vendor_boot",
         }
         sensitive = {"frp", "metadata", "userdata", "misc", "dtbo", "recovery"}
         if base in critical:
@@ -392,9 +412,7 @@ done'''
         return result
 
     @classmethod
-    def _infer_storage_from_partitions(
-        cls, partitions: list[dict[str, Any]]
-    ) -> dict[str, Any]:
+    def _infer_storage_from_partitions(cls, partitions: list[dict[str, Any]]) -> dict[str, Any]:
         blocks = {
             str(item.get("block_device") or item.get("target", "").rsplit("/", 1)[-1])
             for item in partitions

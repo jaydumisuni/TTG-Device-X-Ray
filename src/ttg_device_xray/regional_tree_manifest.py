@@ -56,18 +56,14 @@ _GOOGLE_APK_CANDIDATES: dict[str, tuple[Path, ...]] = {
         Path("product/priv-app/GoogleLoginService/GoogleLoginService.apk"),
     ),
     "com.android.vending": (Path("product/priv-app/Phonesky/Phonesky.apk"),),
-    "com.google.android.configupdater": (
-        Path("product/priv-app/ConfigUpdater/ConfigUpdater.apk"),
-    ),
+    "com.google.android.configupdater": (Path("product/priv-app/ConfigUpdater/ConfigUpdater.apk"),),
     "com.google.android.partnersetup": (
         Path("product/priv-app/GooglePartnerSetup/GooglePartnerSetup.apk"),
     ),
     "com.google.android.onetimeinitializer": (
         Path("product/priv-app/GoogleOneTimeInitializer/GoogleOneTimeInitializer.apk"),
     ),
-    "com.google.android.setupwizard": (
-        Path("system_ext/priv-app/SetupWizard/SetupWizard.apk"),
-    ),
+    "com.google.android.setupwizard": (Path("system_ext/priv-app/SetupWizard/SetupWizard.apk"),),
     "com.google.android.syncadapters.contacts": (
         Path("product/app/GoogleContactsSyncAdapter/GoogleContactsSyncAdapter.apk"),
     ),
@@ -77,14 +73,10 @@ _GOOGLE_APK_CANDIDATES: dict[str, tuple[Path, ...]] = {
     "com.google.android.backuptransport": (
         Path("product/priv-app/GoogleBackupTransport/GoogleBackupTransport.apk"),
     ),
-    "com.google.android.feedback": (
-        Path("system_ext/priv-app/GoogleFeedback/GoogleFeedback.apk"),
-    ),
+    "com.google.android.feedback": (Path("system_ext/priv-app/GoogleFeedback/GoogleFeedback.apk"),),
 }
 
-_PACKAGE_NAME_RE = re.compile(
-    r"^(?:com|cn|org|net|tv|video)\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$"
-)
+_PACKAGE_NAME_RE = re.compile(r"^(?:com|cn|org|net|tv|video)\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
 
 
 def build_xiaomi_regional_manifest_from_tree(root: Path) -> dict[str, Any]:
@@ -175,7 +167,6 @@ def _xiaomi_selector(tree: Path) -> dict[str, Any]:
     return parsed
 
 
-
 def _regional_overlays(tree: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for partition in ("product", "system_ext", "vendor", "odm", "mi_ext"):
@@ -259,9 +250,7 @@ def _manifest_metadata_from_axml(payload: bytes) -> dict[str, str]:
 def _decode_axml_string_pool(payload: bytes, offset: int) -> list[str]:
     try:
         _, header_size, chunk_size = struct.unpack_from("<HHI", payload, offset)
-        string_count, _, flags, strings_start, _ = struct.unpack_from(
-            "<IIIII", payload, offset + 8
-        )
+        string_count, _, flags, strings_start, _ = struct.unpack_from("<IIIII", payload, offset + 8)
     except struct.error:
         return []
     if header_size < 28 or offset + chunk_size > len(payload):
@@ -271,9 +260,11 @@ def _decode_axml_string_pool(payload: bytes, offset: int) -> list[str]:
     if offsets_end > offset + chunk_size:
         return []
     try:
-        relative_offsets = struct.unpack_from(
-            "<" + "I" * string_count, payload, offsets_start
-        ) if string_count else ()
+        relative_offsets = (
+            struct.unpack_from("<" + "I" * string_count, payload, offsets_start)
+            if string_count
+            else ()
+        )
     except struct.error:
         return []
 
@@ -358,6 +349,7 @@ def _decode_axml_start_element(
             continue
         attributes[strings[attribute_name]] = strings[value_index]
     return strings[name_index], attributes
+
 
 def _customization_files(tree: Path) -> list[dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
@@ -462,9 +454,9 @@ def _regional_packages(
             package_id = str(item.get("package_id", "")).strip()
             if not package or not AndroidRegionalProbe._is_regional_package(package):
                 continue
-            relative = Path(
-                "cust/app/customized"
-            ) / f"partner-{package_id}" / f"partner-{package_id}.apk"
+            relative = (
+                Path("cust/app/customized") / f"partner-{package_id}" / f"partner-{package_id}.apk"
+            )
             local = tree / relative
             canonical = _canonical_path(tree, local) if local.is_file() else ""
             records[package] = {

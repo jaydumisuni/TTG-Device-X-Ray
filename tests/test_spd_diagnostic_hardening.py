@@ -1,4 +1,5 @@
 """Helpers may enrich evidence, not authorize download mode or presence."""
+
 from __future__ import annotations
 
 import json
@@ -56,9 +57,9 @@ def test_real_windows_discovery_regex_accepts_only_matching_diagnostic():
 def test_host_helper_cannot_claim_download_or_force_connection(monkeypatch):
     monkeypatch.setenv("TTG_SPD_DIAGNOSTIC_HELPER", "mock-helper")
 
-    good = SpdDiagnosticProbe(FilteredRunner(
-        device(), {"connected": True, "mode": "download"}
-    )).probe()
+    good = SpdDiagnosticProbe(
+        FilteredRunner(device(), {"connected": True, "mode": "download"})
+    ).probe()
     assert len(good) == 1 and good[0].connected
     assert good[0].mode == "diagnostic"
     assert good[0].capabilities["transport_confirmed"]
@@ -66,9 +67,10 @@ def test_host_helper_cannot_claim_download_or_force_connection(monkeypatch):
     assert good[0].capabilities["fdl_sent"] is False
 
     # Even if a helper invents an endpoint after an inventory miss, no device is admitted.
-    missing = SpdDiagnosticProbe(FilteredRunner(
-        device(name="Unisoc Android ADB", pid="4EE7"),
-        {"connected": True, "mode": "download"}
-    )).probe()
+    missing = SpdDiagnosticProbe(
+        FilteredRunner(
+            device(name="Unisoc Android ADB", pid="4EE7"), {"connected": True, "mode": "download"}
+        )
+    ).probe()
     assert len(missing) == 1 and not missing[0].connected
     assert missing[0].mode == "no-device"

@@ -193,7 +193,9 @@ class XRayPipeline:
             elif observation.transport == TransportKind.FASTBOOT:
                 if identity.platform == "unknown":
                     identity.platform = "android"
-                identity.internal_model = ids.get("model", ids.get("product", identity.internal_model))
+                identity.internal_model = ids.get(
+                    "model", ids.get("product", identity.internal_model)
+                )
                 identity.brand = ids.get("brand", identity.brand)
                 identity.manufacturer = ids.get("brand", identity.manufacturer)
                 identity.chipset = ids.get("chipset", identity.chipset)
@@ -221,12 +223,8 @@ class XRayPipeline:
                 identity.marketing_model = ids.get("DeviceName", identity.marketing_model)
                 identity.udid = ids.get("udid", ids.get("UniqueDeviceID", identity.udid))
                 identity.apple_serial = ids.get("SerialNumber", identity.apple_serial)
-                identity.imei = ids.get(
-                    "InternationalMobileEquipmentIdentity", identity.imei
-                )
-                identity.firmware_version = ids.get(
-                    "ProductVersion", identity.firmware_version
-                )
+                identity.imei = ids.get("InternationalMobileEquipmentIdentity", identity.imei)
+                identity.firmware_version = ids.get("ProductVersion", identity.firmware_version)
                 identity.build = ids.get("BuildVersion", identity.build)
                 identity.baseband = ids.get("BasebandVersion", identity.baseband)
                 identity.chipset = ids.get("ChipID", identity.chipset)
@@ -306,10 +304,7 @@ class XRayPipeline:
         observations: list[TransportObservation], identity: DeviceIdentity
     ) -> StorageSummary:
         partitions = [
-            partition
-            for item in observations
-            if item.connected
-            for partition in item.partitions
+            partition for item in observations if item.connected for partition in item.partitions
         ]
         storage: dict[str, Any] = {}
         dynamic = identity.dynamic_partitions
@@ -326,11 +321,7 @@ class XRayPipeline:
             ab_slots = ab_slots or bool(item.capabilities.get("ab_slots"))
 
         critical = sorted(
-            {
-                str(item.get("name", ""))
-                for item in partitions
-                if item.get("risk") == "critical"
-            }
+            {str(item.get("name", "")) for item in partitions if item.get("risk") == "critical"}
         )
         return StorageSummary(
             storage_type=str(storage.get("type", identity.storage_type)),
@@ -551,10 +542,7 @@ class XRayPipeline:
     ) -> Certification:
         connected = [item for item in observations if item.connected]
         stable_identifier = bool(
-            identity.serial
-            or identity.udid
-            or identity.apple_serial
-            or identity.ecid
+            identity.serial or identity.udid or identity.apple_serial or identity.ecid
         )
         identity_signals = [
             identity.platform != "unknown",
@@ -573,11 +561,7 @@ class XRayPipeline:
         ]
         storage_confidence = round(sum(storage_signals) / len(storage_signals), 3)
 
-        partition_entries = [
-            partition
-            for item in connected
-            for partition in item.partitions
-        ]
+        partition_entries = [partition for item in connected for partition in item.partitions]
         if partition_entries:
             sized = sum(1 for item in partition_entries if int(item.get("size_bytes", 0) or 0) > 0)
             partition_confidence = round(0.5 + (0.5 * sized / len(partition_entries)), 3)
@@ -645,8 +629,10 @@ class XRayPipeline:
         if identity.platform == "android":
             brand = (identity.brand or "generic").lower().replace(" ", "-")
             model = (
-                identity.internal_model or identity.marketing_model or "unknown"
-            ).lower().replace(" ", "-")
+                (identity.internal_model or identity.marketing_model or "unknown")
+                .lower()
+                .replace(" ", "-")
+            )
             chipset = (identity.chipset or "unknown").lower().replace(" ", "-")
             return f"android:{brand}:{model}:{chipset}"
         return None
@@ -742,9 +728,7 @@ def write_bundle(bundle: ScanBundle, output_root: Path) -> Path:
             "partitions": partitions,
         },
         "firmware_fingerprint.json": bundle.firmware.to_dict(),
-        "challenger_findings.json": {
-            "findings": [item.to_dict() for item in bundle.challenges]
-        },
+        "challenger_findings.json": {"findings": [item.to_dict() for item in bundle.challenges]},
         "certification.json": bundle.certification.to_dict(),
         "recommended_plan.json": bundle.plan,
     }

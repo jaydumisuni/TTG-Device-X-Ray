@@ -1,4 +1,5 @@
 """Evidence-limited Android diagnostics; no device mutation or mode switching."""
+
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +12,7 @@ from typing import Any
 from ..models import ScanBundle, TransportObservation
 
 # Linux kernel exposes these only on some drivers/devices. Missing != healthy.
-HEALTH_SCRIPT = r'''for p in /sys/class/block/mmcblk[0-9] /sys/class/block/sd[a-z]; do
+HEALTH_SCRIPT = r"""for p in /sys/class/block/mmcblk[0-9] /sys/class/block/sd[a-z]; do
 [ -e "$p" ] || continue
 b=${p##*/}
 for f in life_time pre_eol_info; do
@@ -31,9 +32,9 @@ for p in /sys/class/block/*/start; do
 b=${p%/start}; b=${b##*/}
 v=$(cat "$p" 2>/dev/null) || continue
 printf '%s|start_sector_512|%s\n' "$b" "$v"
-done'''
-ERROR_SCRIPT = r'''logs=$(dmesg 2>/dev/null) || exit 1
-printf '%s\n' "$logs" | grep -Ei 'I/O error|Buffer I/O|mmc.*(timeout|error)|ufs.*(fatal|error)|EXT4-fs error|F2FS-fs.*(corrupt|error)|dm-verity.*(corrupt|fail)' | tail -n 80'''
+done"""
+ERROR_SCRIPT = r"""logs=$(dmesg 2>/dev/null) || exit 1
+printf '%s\n' "$logs" | grep -Ei 'I/O error|Buffer I/O|mmc.*(timeout|error)|ufs.*(fatal|error)|EXT4-fs error|F2FS-fs.*(corrupt|error)|dm-verity.*(corrupt|fail)' | tail -n 80"""
 
 
 def parse_health(text: str) -> dict[str, Any]:
@@ -48,12 +49,16 @@ def parse_health(text: str) -> dict[str, Any]:
             if raw.isdecimal():
                 starts[source] = int(raw)
             continue
-        if field not in {"life_time", "pre_eol_info", "eol_info",
-                         "life_time_estimation_a", "life_time_estimation_b"}:
+        if field not in {
+            "life_time",
+            "pre_eol_info",
+            "eol_info",
+            "life_time_estimation_a",
+            "life_time_estimation_b",
+        }:
             continue
         try:
-            values = [int(x, 16) if x.lower().startswith("0x") else int(x)
-                      for x in raw.split()]
+            values = [int(x, 16) if x.lower().startswith("0x") else int(x) for x in raw.split()]
         except ValueError:
             continue
         if not values or any(v < 0 or v > 255 for v in values):
@@ -61,14 +66,22 @@ def parse_health(text: str) -> dict[str, Any]:
         is_eol = field in {"pre_eol_info", "eol_info"}
         known = [v for v in values if 1 <= v <= (3 if is_eol else 11)]
         worst = max(known, default=0)
-        health.append({
-            "source": source, "field": field, "values": values,
-            "status": (
-                "URGENT" if (worst == 3 if is_eol else worst == 11) else
-                "WARNING" if (worst == 2 if is_eol else worst >= 9) else
-                "REPORTED" if len(known) == len(values) else "UNKNOWN"
-            ),
-        })
+        health.append(
+            {
+                "source": source,
+                "field": field,
+                "values": values,
+                "status": (
+                    "URGENT"
+                    if (worst == 3 if is_eol else worst == 11)
+                    else "WARNING"
+                    if (worst == 2 if is_eol else worst >= 9)
+                    else "REPORTED"
+                    if len(known) == len(values)
+                    else "UNKNOWN"
+                ),
+            }
+        )
     return {"health_descriptors": health, "physical_start_sectors_512": starts}
 
 
@@ -79,9 +92,12 @@ def classify_errors(text: str) -> list[dict[str, str]]:
         "FILESYSTEM": r"EXT4-fs error|F2FS-fs.*(?:corrupt|error)",
         "VERIFIED_BOOT": r"dm-verity.*(?:corrupt|fail)",
     }
-    return [{"kind": kind, "line": line[:512]}
-            for line in text.splitlines()[:80]
-            for kind, pattern in patterns.items() if re.search(pattern, line, re.I)]
+    return [
+        {"kind": kind, "line": line[:512]}
+        for line in text.splitlines()[:80]
+        for kind, pattern in patterns.items()
+        if re.search(pattern, line, re.I)
+    ]
 
 
 def inspect_partition(path: Path, kind: str, reference: Path | None = None) -> dict[str, Any]:
@@ -97,9 +113,14 @@ def inspect_partition(path: Path, kind: str, reference: Path | None = None) -> d
             digest.update(chunk)
     status, detail = inspect_header(head, size, kind)
     result: dict[str, Any] = {
-        "kind": kind, "size_bytes": size, "sha256": digest.hexdigest(),
-        "status": status, "detail": detail, "reference_match": None,
-        "scope": "LOCAL_ARTIFACT_ONLY", "write_allowed": False,
+        "kind": kind,
+        "size_bytes": size,
+        "sha256": digest.hexdigest(),
+        "status": status,
+        "detail": detail,
+        "reference_match": None,
+        "scope": "LOCAL_ARTIFACT_ONLY",
+        "write_allowed": False,
     }
     if reference is not None:
         other = hashlib.sha256()
@@ -173,16 +194,30 @@ def diagnose(observations: list[TransportObservation]) -> dict[str, Any]:
             continue
         for row in _dict_rows(storage.get("health_descriptors")):
             if isinstance(row, dict) and row.get("status") in {
-                "REPORTED", "WARNING", "URGENT", "UNKNOWN"
+                "REPORTED",
+                "WARNING",
+                "URGENT",
+                "UNKNOWN",
             }:
                 health.append({"transport": o.transport.value, **row})
-    errors = [{"transport": o.transport.value, **e}
-              for o in active for e in _dict_rows(o.capabilities.get("deep_errors"))]
+    errors = [
+        {"transport": o.transport.value, **e}
+        for o in active
+        for e in _dict_rows(o.capabilities.get("deep_errors"))
+    ]
     known = {e["kind"] for e in errors if isinstance(e.get("kind"), str)}
-    integrity = [{"transport": o.transport.value, **p}
-                 for o in active for p in _dict_rows(o.capabilities.get("partition_integrity"))]
-    builds = sorted({o.identifiers.get("build", "").strip() for o in active
-                     if o.identifiers.get("build", "").strip()})
+    integrity = [
+        {"transport": o.transport.value, **p}
+        for o in active
+        for p in _dict_rows(o.capabilities.get("partition_integrity"))
+    ]
+    builds = sorted(
+        {
+            o.identifiers.get("build", "").strip()
+            for o in active
+            if o.identifiers.get("build", "").strip()
+        }
+    )
     structural = [p for p in integrity if p.get("status") == "STRUCTURAL_ERROR"]
     boot_structural = any(p.get("kind") == "boot" for p in structural)
     read_errors = [p for p in integrity if p.get("read_error") == "IO_ERROR"]
@@ -190,33 +225,63 @@ def diagnose(observations: list[TransportObservation]) -> dict[str, Any]:
     for o in active:
         if o.transport.value == "fastboot":
             fetch = o.identifiers.get("max-fetch-size", "")
-            routes.append({"interface": "fastboot", "status": "ACTIVE",
-                           "partition_readback": "ADVERTISED" if fetch else "NOT_ADVERTISED"})
+            routes.append(
+                {
+                    "interface": "fastboot",
+                    "status": "ACTIVE",
+                    "partition_readback": "ADVERTISED" if fetch else "NOT_ADVERTISED",
+                }
+            )
     if active and "adb" not in modes and any(o.transport.value == "fastboot" for o in active):
-        routes.append({"interface": "adb-recovery", "status": "NOT_OBSERVED",
-                       "next": "Operator may enter recovery; verify identity again"})
+        routes.append(
+            {
+                "interface": "adb-recovery",
+                "status": "NOT_OBSERVED",
+                "next": "Operator may enter recovery; verify identity again",
+            }
+        )
     if "fastboot" not in modes and any(o.transport.value == "adb" for o in active):
-        routes.append({"interface": "fastboot", "status": "NOT_OBSERVED",
-                       "next": "Consider bootloader only if current ADB evidence is insufficient"})
+        routes.append(
+            {
+                "interface": "fastboot",
+                "status": "NOT_OBSERVED",
+                "next": "Consider bootloader only if current ADB evidence is insufficient",
+            }
+        )
     if "qualcomm_edl" not in modes and any(
         re.match(r"^(MSM|SDM|SM)\d", o.identifiers.get("product", ""), re.I)
-        or any(re.match(r"^(MSM|SDM|SM)\d", o.identifiers.get(k, ""), re.I)
-               for k in ("chipset", "soc", "board"))
+        or any(
+            re.match(r"^(MSM|SDM|SM)\d", o.identifiers.get(k, ""), re.I)
+            for k in ("chipset", "soc", "board")
+        )
         or "qualcomm" in o.identifiers.get("chipset", "").lower()
         for o in active
     ):
-        routes.append({"interface": "qualcomm_edl", "status": "NOT_OBSERVED",
-                       "next": "Requires model-matched reviewed read-only helper"})
+        routes.append(
+            {
+                "interface": "qualcomm_edl",
+                "status": "NOT_OBSERVED",
+                "next": "Requires model-matched reviewed read-only helper",
+            }
+        )
     for o in active:
         if o.transport.value != "fastboot":
-            routes.append({"interface": o.transport.value, "status": "ACTIVE",
-                           "partition_entries": len(o.partitions),
-                           "protocol_confirmed": o.capabilities.get("transport_confirmed"),
-                           "helper_configured": o.capabilities.get("helper_configured")})
+            routes.append(
+                {
+                    "interface": o.transport.value,
+                    "status": "ACTIVE",
+                    "partition_entries": len(o.partitions),
+                    "protocol_confirmed": o.capabilities.get("transport_confirmed"),
+                    "helper_configured": o.capabilities.get("helper_configured"),
+                }
+            )
     # No negative inference from unavailable evidence or empty logs.
     causes = {
-        "storage_failure": "SUSPECTED" if "STORAGE_IO" in known or read_errors or any(
-            h["status"] in {"URGENT", "WARNING"} for h in health) else "UNKNOWN",
+        "storage_failure": "SUSPECTED"
+        if "STORAGE_IO" in known
+        or read_errors
+        or any(h["status"] in {"URGENT", "WARNING"} for h in health)
+        else "UNKNOWN",
         "filesystem_damage": "SUSPECTED" if "FILESYSTEM" in known else "UNKNOWN",
         "boot_chain_failure": (
             "SUSPECTED" if "VERIFIED_BOOT" in known or boot_structural else "UNKNOWN"
@@ -224,23 +289,31 @@ def diagnose(observations: list[TransportObservation]) -> dict[str, Any]:
         "firmware_mismatch": "POSSIBLE_BUILD_CONFLICT" if len(builds) > 1 else "UNKNOWN",
         "partition_corruption": "SUSPECTED" if structural else "UNKNOWN",
     }
-    return {"active_interfaces": modes, "alternative_interfaces": routes,
-            "health_descriptors": health, "error_evidence": errors, "causes": causes,
-            "partition_integrity": integrity, "observed_build_labels": builds,
-            "physical_partition_map": [
-                {"transport": o.transport.value, **p}
-                for o in active for p in o.partitions
-                if "start_sector_512" in p or "start_sector" in p
-            ],
-            "coverage": {
-                "storage_health": "OBSERVED" if health else "UNAVAILABLE",
-                "kernel_errors": "OBSERVED" if errors else "NO_POSITIVE_EVIDENCE",
-                "partition_headers": "OBSERVED" if any(
-                    p.get("status") != "UNKNOWN" for p in integrity
-                ) else "UNAVAILABLE",
-            },
-            "build_conflict_note": "Different labels require same-format firmware verification",
-            "write_allowed": False, "mode_switch_performed": False}
+    return {
+        "active_interfaces": modes,
+        "alternative_interfaces": routes,
+        "health_descriptors": health,
+        "error_evidence": errors,
+        "causes": causes,
+        "partition_integrity": integrity,
+        "observed_build_labels": builds,
+        "physical_partition_map": [
+            {"transport": o.transport.value, **p}
+            for o in active
+            for p in o.partitions
+            if "start_sector_512" in p or "start_sector" in p
+        ],
+        "coverage": {
+            "storage_health": "OBSERVED" if health else "UNAVAILABLE",
+            "kernel_errors": "OBSERVED" if errors else "NO_POSITIVE_EVIDENCE",
+            "partition_headers": "OBSERVED"
+            if any(p.get("status") != "UNKNOWN" for p in integrity)
+            else "UNAVAILABLE",
+        },
+        "build_conflict_note": "Different labels require same-format firmware verification",
+        "write_allowed": False,
+        "mode_switch_performed": False,
+    }
 
 
 def load_reference(path: Path) -> dict[str, Any]:
@@ -248,23 +321,27 @@ def load_reference(path: Path) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Reference must be an object")
-    if not all(isinstance(payload.get(k), str) and payload[k].strip()
-               for k in ("model", "build")):
+    if not all(isinstance(payload.get(k), str) and payload[k].strip() for k in ("model", "build")):
         raise ValueError("Reference requires model and build")
     parts = payload.get("partitions")
     if not isinstance(parts, dict) or not parts:
         raise ValueError("Reference requires partition hashes and sizes")
     for name, row in parts.items():
-        if (not isinstance(name, str) or not isinstance(row, dict)
-                or not isinstance(row.get("sha256"), str)
-                or not re.fullmatch(r"[a-fA-F0-9]{64}", row["sha256"])
-                or type(row.get("size_bytes")) is not int or row["size_bytes"] <= 0):
+        if (
+            not isinstance(name, str)
+            or not isinstance(row, dict)
+            or not isinstance(row.get("sha256"), str)
+            or not re.fullmatch(r"[a-fA-F0-9]{64}", row["sha256"])
+            or type(row.get("size_bytes")) is not int
+            or row["size_bytes"] <= 0
+        ):
             raise ValueError("Invalid reference partition entry")
     return payload
 
 
-def compare_reference(report: dict[str, Any], model: str, build: str,
-                      reference: dict[str, Any]) -> dict[str, Any]:
+def compare_reference(
+    report: dict[str, Any], model: str, build: str, reference: dict[str, Any]
+) -> dict[str, Any]:
     if not model or not build:
         return {"status": "IDENTITY_INCOMPLETE", "comparisons": []}
     if model.casefold() != reference["model"].casefold() or build != reference["build"]:
@@ -277,17 +354,27 @@ def compare_reference(report: dict[str, Any], model: str, build: str,
         if p.get("size_bytes") != expected["size_bytes"] or not p.get("sha256"):
             status = "NOT_COMPARABLE"
         else:
-            status = ("MATCH" if p["sha256"].lower() == expected["sha256"].lower()
-                      else "BYTE_MISMATCH")
-        rows.append({"name": p["name"], "status": status,
-                     "observed_sha256": p.get("sha256"),
-                     "expected_sha256": expected["sha256"]})
-    return {"status": "COMPARED" if rows else "NO_READBACK", "comparisons": rows,
-            "trust": "OPERATOR_SUPPLIED_REFERENCE; not authenticated firmware"}
+            status = (
+                "MATCH" if p["sha256"].lower() == expected["sha256"].lower() else "BYTE_MISMATCH"
+            )
+        rows.append(
+            {
+                "name": p["name"],
+                "status": status,
+                "observed_sha256": p.get("sha256"),
+                "expected_sha256": expected["sha256"],
+            }
+        )
+    return {
+        "status": "COMPARED" if rows else "NO_READBACK",
+        "comparisons": rows,
+        "trust": "OPERATOR_SUPPLIED_REFERENCE; not authenticated firmware",
+    }
 
 
-def bundle_diagnostics(bundle: ScanBundle,
-                       reference: dict[str, Any] | None = None) -> dict[str, Any]:
+def bundle_diagnostics(
+    bundle: ScanBundle, reference: dict[str, Any] | None = None
+) -> dict[str, Any]:
     reports = {}
     for c in bundle.candidates:
         report = diagnose(c.observations)
@@ -299,6 +386,9 @@ def bundle_diagnostics(bundle: ScanBundle,
             if any(row["status"] == "BYTE_MISMATCH" for row in comparison["comparisons"]):
                 report["reference_finding"] = "PARTITION_DIFFERS_FROM_REFERENCE"
         reports[c.candidate_id] = report
-    return {"schema": "ttg.xray.deep-diagnostics.v1",
-            "selected_candidate_id": bundle.selected_candidate_id,
-            "candidates": reports, "write_allowed": False}
+    return {
+        "schema": "ttg.xray.deep-diagnostics.v1",
+        "selected_candidate_id": bundle.selected_candidate_id,
+        "candidates": reports,
+        "write_allowed": False,
+    }

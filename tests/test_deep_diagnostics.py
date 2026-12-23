@@ -19,9 +19,16 @@ def test_unknown_health_is_not_healthy():
 
 def test_storage_and_filesystem_evidence_distinct():
     data = parse_health("mmcblk0|pre_eol_info|0x03")
-    obs = TransportObservation(TransportKind.ADB, True, True, "recovery",
-                               capabilities={"deep_storage": data, "deep_errors":
-                                             classify_errors("EXT4-fs error on mmcblk0p4")})
+    obs = TransportObservation(
+        TransportKind.ADB,
+        True,
+        True,
+        "recovery",
+        capabilities={
+            "deep_storage": data,
+            "deep_errors": classify_errors("EXT4-fs error on mmcblk0p4"),
+        },
+    )
     result = diagnose([obs])
     assert result["causes"]["storage_failure"] == "SUSPECTED"
     assert result["causes"]["filesystem_damage"] == "SUSPECTED"
@@ -82,12 +89,12 @@ def test_huawei_oem_identity_and_transport_route():
 def test_exact_build_reference_does_not_infer_corruption():
     from ttg_device_xray.analyzers.deep_diagnostics import compare_reference
 
-    report = {"partition_integrity": [
-        {"name": "boot", "size_bytes": 8192, "sha256": "a" * 64}
-    ]}
-    ref = {"model": "CAZ-AL10", "build": "B387", "partitions": {
-        "boot": {"size_bytes": 8192, "sha256": "b" * 64}
-    }}
+    report = {"partition_integrity": [{"name": "boot", "size_bytes": 8192, "sha256": "a" * 64}]}
+    ref = {
+        "model": "CAZ-AL10",
+        "build": "B387",
+        "partitions": {"boot": {"size_bytes": 8192, "sha256": "b" * 64}},
+    }
     assert compare_reference(report, "CAZ-AL10", "B175", ref)["status"] == (
         "REFERENCE_NOT_APPLICABLE"
     )
@@ -97,10 +104,11 @@ def test_exact_build_reference_does_not_infer_corruption():
 
 def test_structural_evidence_correlates_without_storage_assumption():
     obs = TransportObservation(
-        TransportKind.ADB, True, True, "recovery",
-        capabilities={"partition_integrity": [
-            {"kind": "boot", "status": "STRUCTURAL_ERROR"}
-        ]},
+        TransportKind.ADB,
+        True,
+        True,
+        "recovery",
+        capabilities={"partition_integrity": [{"kind": "boot", "status": "STRUCTURAL_ERROR"}]},
     )
     causes = diagnose([obs])["causes"]
     assert causes["partition_corruption"] == "SUSPECTED"
@@ -128,8 +136,7 @@ def test_supported_fastboot_readback_is_bounded_and_scoped(tmp_path):
                 return CommandEvidence(command, 0)
             responses = {
                 "devices": "example fastboot",
-                "all": ("product: test\npartition-size:boot: 8192\n"
-                        "partition-size:userdata: 8192"),
+                "all": ("product: test\npartition-size:boot: 8192\npartition-size:userdata: 8192"),
                 "max-fetch-size": "max-fetch-size: 8192",
                 "get-product-model": "",
             }

@@ -8,6 +8,7 @@ Unselected host peripherals remain inventory observations, not candidates.
 An operator may select any present VID:PID explicitly for identity research.
 The selector only affects presence candidacy and does not open a device.
 """
+
 from __future__ import annotations
 
 from hashlib import sha256
@@ -29,9 +30,16 @@ _LSUSB = re.compile(
 _PORT = re.compile(r"(?i)\((COM\d+)\)")
 # Interfaces whose OS-assigned class makes them relevant to device servicing
 # discovery. This is not a protocol capability or manufacturer assumption.
-_AUTO_CLASSES = frozenset({
-    "ports", "modem", "wpd", "androidusbdevice", "usbdevice", "mobiledevices",
-})
+_AUTO_CLASSES = frozenset(
+    {
+        "ports",
+        "modem",
+        "wpd",
+        "androidusbdevice",
+        "usbdevice",
+        "mobiledevices",
+    }
+)
 # Generic host peripherals are kept in the inventory but not added to the
 # servicing candidate set solely because they are attached.
 MAX_INVENTORY = 256
@@ -69,7 +77,10 @@ class UniversalUsbProbe:
     transport = TransportKind.USB_INVENTORY
 
     def __init__(
-        self, runner: Runner, *, target_usb: tuple[str, ...] = (),
+        self,
+        runner: Runner,
+        *,
+        target_usb: tuple[str, ...] = (),
         target_device: tuple[str, ...] = (),
     ) -> None:
         self.runner = runner
@@ -86,7 +97,10 @@ class UniversalUsbProbe:
     def _windows(self) -> tuple[list[dict[str, Any]], CommandEvidence]:
         shell = "powershell" if self.runner.exists("powershell") else "pwsh"
         command = [
-            shell, "-NoProfile", "-NonInteractive", "-Command",
+            shell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
             (
                 "if (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue) { "
                 "$items = Get-PnpDevice -PresentOnly | Where-Object { "
@@ -116,7 +130,8 @@ class UniversalUsbProbe:
             return [], evidence
         if len(evidence.stdout) > 1024 * 1024:
             return [], CommandEvidence(
-                command=command, return_code=1,
+                command=command,
+                return_code=1,
                 stderr="Universal USB inventory exceeds one MiB output budget",
                 duration_ms=evidence.duration_ms,
             )
@@ -124,7 +139,8 @@ class UniversalUsbProbe:
             items = json.loads(evidence.stdout) if evidence.stdout.strip() else []
         except json.JSONDecodeError:
             return [], CommandEvidence(
-                command=command, return_code=1,
+                command=command,
+                return_code=1,
                 stderr="Universal PnP inventory returned malformed JSON",
                 duration_ms=evidence.duration_ms,
             )
@@ -143,19 +159,22 @@ class UniversalUsbProbe:
                 continue
             status = _plain(item.get("Status"))
             cls = _plain(item.get("Class"))
-            devices.append({
-                "usb_vid": found.group(1).upper(),
-                "usb_pid": found.group(2).upper(),
-                "pnp_device_id": instance,
-                "name": _plain(item.get("Name")),
-                "usb_class": cls,
-                "status": status,
-                "port": (
-                    _PORT.search(_plain(item.get("Name"))).group(1).upper()
-                    if _PORT.search(_plain(item.get("Name"))) else ""
-                ),
-                "present": True,
-            })
+            devices.append(
+                {
+                    "usb_vid": found.group(1).upper(),
+                    "usb_pid": found.group(2).upper(),
+                    "pnp_device_id": instance,
+                    "name": _plain(item.get("Name")),
+                    "usb_class": cls,
+                    "status": status,
+                    "port": (
+                        _PORT.search(_plain(item.get("Name"))).group(1).upper()
+                        if _PORT.search(_plain(item.get("Name")))
+                        else ""
+                    ),
+                    "present": True,
+                }
+            )
         return devices, evidence
 
     def _linux(self) -> tuple[list[dict[str, Any]], CommandEvidence]:
@@ -170,17 +189,19 @@ class UniversalUsbProbe:
             if match is None:
                 continue
             bus, dev, vid, pid, name = match.groups()
-            devices.append({
-                "usb_vid": vid.upper(),
-                "usb_pid": pid.upper(),
-                "pnp_device_id": "",
-                "usb_path": f"bus-{bus}-device-{dev}",
-                "name": _plain(name),
-                "usb_class": "unknown",
-                "status": "present",
-                "port": "",
-                "present": True,
-            })
+            devices.append(
+                {
+                    "usb_vid": vid.upper(),
+                    "usb_pid": pid.upper(),
+                    "pnp_device_id": "",
+                    "usb_path": f"bus-{bus}-device-{dev}",
+                    "name": _plain(name),
+                    "usb_class": "unknown",
+                    "status": "present",
+                    "port": "",
+                    "present": True,
+                }
+            )
         return devices, evidence
 
     def probe(self) -> list[TransportObservation]:
@@ -192,7 +213,9 @@ class UniversalUsbProbe:
         else:
             return [
                 TransportObservation(
-                    transport=self.transport, available=False, connected=False,
+                    transport=self.transport,
+                    available=False,
+                    connected=False,
                     mode="inventory-unavailable",
                     warnings=["No supported OS USB inventory tool found"],
                 )
@@ -200,16 +223,22 @@ class UniversalUsbProbe:
         if evidence.return_code != 0 or evidence.timed_out:
             return [
                 TransportObservation(
-                    transport=self.transport, available=False, connected=False,
-                    mode="inventory-failed", commands=[evidence],
+                    transport=self.transport,
+                    available=False,
+                    connected=False,
+                    mode="inventory-failed",
+                    commands=[evidence],
                     warnings=["Read-only OS USB inventory failed"],
                 )
             ]
         if not records:
             return [
                 TransportObservation(
-                    transport=self.transport, available=True, connected=False,
-                    mode="no-usb-device", commands=[evidence],
+                    transport=self.transport,
+                    available=True,
+                    connected=False,
+                    mode="no-usb-device",
+                    commands=[evidence],
                 )
             ]
 
@@ -217,19 +246,13 @@ class UniversalUsbProbe:
         for row in records:
             cls = _plain(row.get("usb_class")).lower()
             selector = row["usb_vid"] + ":" + row["usb_pid"]
-            source_identity = (
-                str(row.get("pnp_device_id") or row.get("usb_path") or "")
-            )
+            source_identity = str(row.get("pnp_device_id") or row.get("usb_path") or "")
             if not source_identity:
                 continue
             inventory_id = sha256(
-                ("ttg-xray-usb-inventory-v1:" + source_identity.lower())
-                .encode("utf-8")
+                ("ttg-xray-usb-inventory-v1:" + source_identity.lower()).encode("utf-8")
             ).hexdigest()[:16]
-            explicitly_selected = (
-                selector in self.target_usb
-                or inventory_id in self.target_device
-            )
+            explicitly_selected = selector in self.target_usb or inventory_id in self.target_device
             auto_candidate = cls in _AUTO_CLASSES
             selected = explicitly_selected or auto_candidate
             interface = _os_interface_class(cls)
@@ -252,33 +275,31 @@ class UniversalUsbProbe:
                 "inventory_truncated": self.inventory_truncated,
                 "pnp_status": _plain(row.get("status")),
             }
-            warnings = [
-                "USB presence alone does not verify a servicing protocol"
-            ]
+            warnings = ["USB presence alone does not verify a servicing protocol"]
             if not selected:
                 warnings.append(
                     "Inventory only; use --target-usb VID:PID to investigate this endpoint"
                 )
             if self.inventory_truncated:
-                warnings.append(
-                    "USB inventory exceeded bounded 256-entry scan budget"
+                warnings.append("USB inventory exceeded bounded 256-entry scan budget")
+            observations.append(
+                TransportObservation(
+                    transport=self.transport,
+                    available=True,
+                    connected=selected and bool(row["present"]),
+                    mode="usb-selected" if selected else "usb-inventory",
+                    identifiers={
+                        "usb_vid": row["usb_vid"],
+                        "usb_pid": row["usb_pid"],
+                        "inventory_id": inventory_id,
+                        "usb_name": _plain(row.get("name")),
+                        "pnp_device_id": _plain(row.get("pnp_device_id"), 512),
+                        "usb_path": _plain(row.get("usb_path"), 160),
+                        "port": _plain(row.get("port"), 30),
+                    },
+                    capabilities=capabilities,
+                    commands=[evidence],
+                    warnings=warnings,
                 )
-            observations.append(TransportObservation(
-                transport=self.transport,
-                available=True,
-                connected=selected and bool(row["present"]),
-                mode="usb-selected" if selected else "usb-inventory",
-                identifiers={
-                    "usb_vid": row["usb_vid"],
-                    "usb_pid": row["usb_pid"],
-                    "inventory_id": inventory_id,
-                    "usb_name": _plain(row.get("name")),
-                    "pnp_device_id": _plain(row.get("pnp_device_id"), 512),
-                    "usb_path": _plain(row.get("usb_path"), 160),
-                    "port": _plain(row.get("port"), 30),
-                },
-                capabilities=capabilities,
-                commands=[evidence],
-                warnings=warnings,
-            ))
+            )
         return observations

@@ -3,6 +3,7 @@
 Only hash-pinned PawnIO modules are loaded. Normal reports exclude raw SPD bytes
 and serial fields; raw-byte hashes bind the observation.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -62,9 +63,13 @@ def _program_files() -> Path:
     if os.name != "nt":
         raise OSError("PawnIO is Windows-only")
     import winreg
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                        r"SOFTWARE\Microsoft\Windows\CurrentVersion",
-                        0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+        0,
+        winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+    ) as key:
         value, typ = winreg.QueryValueEx(key, "ProgramFilesDir")
     if typ != winreg.REG_SZ:
         raise OSError("invalid ProgramFilesDir")
@@ -75,6 +80,7 @@ class _PawnModule:
     def __init__(self, module: Path, dll: Path):
         import ctypes as ct
         from ctypes import wintypes as wt
+
         self.ct, self.wt = ct, wt
         self.lib = ct.WinDLL(str(dll), use_last_error=True)
         self.lib.pawnio_open_win32.argtypes = [ct.POINTER(wt.HANDLE)]
@@ -82,8 +88,14 @@ class _PawnModule:
         self.lib.pawnio_load_win32.argtypes = [wt.HANDLE, ct.POINTER(ct.c_ubyte), ct.c_size_t]
         self.lib.pawnio_load_win32.restype = wt.BOOL
         self.lib.pawnio_execute_win32.argtypes = [
-            wt.HANDLE, ct.c_char_p, ct.POINTER(ct.c_uint64), ct.c_size_t,
-            ct.POINTER(ct.c_uint64), ct.c_size_t, ct.POINTER(ct.c_size_t)]
+            wt.HANDLE,
+            ct.c_char_p,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+            ct.POINTER(ct.c_size_t),
+        ]
         self.lib.pawnio_execute_win32.restype = wt.BOOL
         self.lib.pawnio_close_win32.argtypes = [wt.HANDLE]
         self.lib.pawnio_close_win32.restype = wt.BOOL
@@ -102,8 +114,14 @@ class _PawnModule:
         outgoing = (ct.c_uint64 * output_count)() if output_count else None
         returned = ct.c_size_t()
         if not self.lib.pawnio_execute_win32(
-                self.handle, name.encode("ascii"), incoming, len(inputs),
-                outgoing, output_count, ct.byref(returned)):
+            self.handle,
+            name.encode("ascii"),
+            incoming,
+            len(inputs),
+            outgoing,
+            output_count,
+            ct.byref(returned),
+        ):
             raise OSError(ct.get_last_error(), name)
         if returned.value > output_count:
             raise ValueError("PawnIO output exceeds declared bound")
@@ -143,16 +161,24 @@ def _decode_adl_imc(read32: Callable[[int], int], read64: Callable[[int], int]) 
             offset = base + ch * 0x800
             cas = read64(offset + 0xE070)
             pre = read64(offset + 0xE000)
-            row = {"controller": mc, "bank": ch, "tCL": (cas >> 16) & 0x7F,
-                   "tRCD": (pre >> 51) & 0xFF, "tRP": pre & 0xFF,
-                   "tRAS": (pre >> 42) & 0x1FF}
+            row = {
+                "controller": mc,
+                "bank": ch,
+                "tCL": (cas >> 16) & 0x7F,
+                "tRCD": (pre >> 51) & 0xFF,
+                "tRP": pre & 0xFF,
+                "tRAS": (pre >> 42) & 0x1FF,
+            }
             row["tRC"] = row["tRAS"] + row["tRP"]
             banks.append(row)
-    return {"memory_type": "DDR4", "clock_mhz": round(frequency, 3),
-            "transfer_rate_mt_s": round(frequency * 2, 3),
-            "controller_sizes_bytes": [x * 512 * 1024**2 for x in sizes],
-            "active_controller_count": sum(x > 0 for x in sizes),
-            "timing_register_banks": banks}
+    return {
+        "memory_type": "DDR4",
+        "clock_mhz": round(frequency, 3),
+        "transfer_rate_mt_s": round(frequency * 2, 3),
+        "controller_sizes_bytes": [x * 512 * 1024**2 for x in sizes],
+        "active_controller_count": sum(x > 0 for x in sizes),
+        "timing_register_banks": banks,
+    }
 
 
 def _select_active_timing_banks(imc: dict, modules: list[dict]) -> list[dict]:
@@ -160,7 +186,9 @@ def _select_active_timing_banks(imc: dict, modules: list[dict]) -> list[dict]:
     for module in modules:
         timing = module.get("factory_timing") or {}
         limits = timing.get("limits_ps") or {}
-        if all(type(limits.get(k)) is int and limits[k] > 0 for k in ("taa_min", "trcd_min", "trp_min")):
+        if all(
+            type(limits.get(k)) is int and limits[k] > 0 for k in ("taa_min", "trcd_min", "trp_min")
+        ):
             minima.append(limits)
     if not minima:
         return []
@@ -170,10 +198,12 @@ def _select_active_timing_banks(imc: dict, modules: list[dict]) -> list[dict]:
     period_ps = 1_000_000 / imc["clock_mhz"]
     selected = []
     for bank in imc["timing_register_banks"]:
-        if (bank["tCL"] * period_ps >= floor["taa_min"]
-                and bank["tRCD"] * period_ps >= floor["trcd_min"]
-                and bank["tRP"] * period_ps >= floor["trp_min"]
-                and bank["tRAS"] > bank["tRP"] > 0):
+        if (
+            bank["tCL"] * period_ps >= floor["taa_min"]
+            and bank["tRCD"] * period_ps >= floor["trcd_min"]
+            and bank["tRP"] * period_ps >= floor["trp_min"]
+            and bank["tRAS"] > bank["tRP"] > 0
+        ):
             selected.append(dict(bank))
     return selected
 
@@ -198,7 +228,8 @@ def _stable_live_imc(sample: Callable[[], dict], modules: list[dict], attempts: 
         live = dict(live)
         live["active_timing_banks"] = active
         live["active_memory_channels"] = (
-            len(active) if len(active) == live.get("active_controller_count") else None)
+            len(active) if len(active) == live.get("active_controller_count") else None
+        )
         if live["active_memory_channels"] is None:
             invalid_samples += 1
             previous = None
@@ -208,21 +239,26 @@ def _stable_live_imc(sample: Callable[[], dict], modules: list[dict], attempts: 
             previous = None
             continue
         signature = (
-            live["clock_mhz"], live["transfer_rate_mt_s"],
+            live["clock_mhz"],
+            live["transfer_rate_mt_s"],
             tuple(live.get("controller_sizes_bytes", [])),
-            tuple((x["controller"], x["bank"], x["tCL"], x["tRCD"],
-                   x["tRP"], x["tRAS"], x["tRC"]) for x in active))
+            tuple(
+                (x["controller"], x["bank"], x["tCL"], x["tRCD"], x["tRP"], x["tRAS"], x["tRC"])
+                for x in active
+            ),
+        )
         if signature == previous:
-            live.update({
-                "status": "observed",
-                "stable_consecutive_samples": 2,
-                "sample_attempts_used": attempt,
-                "sample_attempt_bound": attempts,
-                "discarded_invalid_samples": invalid_samples,
-                "observed_state_transitions": transitions,
-                "active_channel_method":
-                    "two consecutive live register states, SPD-bounded and timing-floor cross-checked",
-            })
+            live.update(
+                {
+                    "status": "observed",
+                    "stable_consecutive_samples": 2,
+                    "sample_attempts_used": attempt,
+                    "sample_attempt_bound": attempts,
+                    "discarded_invalid_samples": invalid_samples,
+                    "observed_state_transitions": transitions,
+                    "active_channel_method": "two consecutive live register states, SPD-bounded and timing-floor cross-checked",
+                }
+            )
             return live
         if previous is not None:
             transitions += 1
@@ -233,6 +269,7 @@ def _stable_live_imc(sample: Callable[[], dict], modules: list[dict], attempts: 
 def _with_smbus_mutex(fn: Callable[[], dict]) -> dict:
     import ctypes as ct
     from ctypes import wintypes as wt
+
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     kernel.CreateMutexW.argtypes = [ct.c_void_p, wt.BOOL, wt.LPCWSTR]
     kernel.CreateMutexW.restype = wt.HANDLE
@@ -312,10 +349,16 @@ def windows_pawnio_memory(asset_root: Path = ASSET_DIR) -> dict:
     modules = []
     for slot, raw in sorted(direct["raw"].items()):
         decoded = parse_ddr4_spd(raw)
-        decoded.update({"i2c_device": f"smbus:{slot}", "smbus_slot_index": slot,
-                        "raw_spd_bytes": len(raw), "raw_spd_sha256": hashlib.sha256(raw).hexdigest(),
-                        "module_manufacturer": _jep106(raw, 320, table),
-                        "dram_manufacturer": _jep106(raw, 350, table)})
+        decoded.update(
+            {
+                "i2c_device": f"smbus:{slot}",
+                "smbus_slot_index": slot,
+                "raw_spd_bytes": len(raw),
+                "raw_spd_sha256": hashlib.sha256(raw).hexdigest(),
+                "module_manufacturer": _jep106(raw, 320, table),
+                "dram_manufacturer": _jep106(raw, 350, table),
+            }
+        )
         modules.append(decoded)
 
     live = {"status": "unavailable", "reason": "unsupported Intel SMBus generation"}
@@ -325,27 +368,36 @@ def windows_pawnio_memory(asset_root: Path = ASSET_DIR) -> dict:
                 address = mch.call("ioctl_get_mchbar_addr", (), 1)
                 if len(address) != 1 or not address[0]:
                     raise ValueError("MCHBAR unavailable")
+
                 def r32(off: int) -> int:
                     out = mch.call("ioctl_read_dword", (off,), 1)
                     if len(out) != 1:
                         raise ValueError("short MCHBAR dword")
                     return out[0] & 0xFFFFFFFF
+
                 def r64(off: int) -> int:
                     out = mch.call("ioctl_read_qword", (off,), 1)
                     if len(out) != 1:
                         raise ValueError("short MCHBAR qword")
                     return out[0] & 0xFFFFFFFFFFFFFFFF
+
                 def sample() -> dict:
                     return _decode_adl_imc(r32, r64)
+
                 live = _stable_live_imc(sample, modules)
                 live["mchbar_address"] = address[0]
         except (OSError, ValueError, TimeoutError) as exc:
-            live = {"status": "unavailable", "reason": type(exc).__name__,
-                    "detail": str(exc)[:160]}
+            live = {"status": "unavailable", "reason": type(exc).__name__, "detail": str(exc)[:160]}
 
-    return {"status": "observed" if modules and live.get("status") == "observed" else "partial",
-            "provider": {"name": "PawnIO", "runtime_dependency": "signed PawnIO provider only",
-                         "module_hashes": dict(MODULE_HASHES)},
-            "modules": modules, "live_controller": live,
-            "physical_coverage_proven": False,
-            "scope": "direct SMBus SPD plus Intel MCHBAR live controller reads; serial bytes excluded from report"}
+    return {
+        "status": "observed" if modules and live.get("status") == "observed" else "partial",
+        "provider": {
+            "name": "PawnIO",
+            "runtime_dependency": "signed PawnIO provider only",
+            "module_hashes": dict(MODULE_HASHES),
+        },
+        "modules": modules,
+        "live_controller": live,
+        "physical_coverage_proven": False,
+        "scope": "direct SMBus SPD plus Intel MCHBAR live controller reads; serial bytes excluded from report",
+    }

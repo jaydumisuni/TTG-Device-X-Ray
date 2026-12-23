@@ -142,9 +142,7 @@ class UpdateWorker(QObject):
     def run(self) -> None:
         current = package_version_to_channel(__version__)
         try:
-            self.status.emit(
-                f"Dev channel: Checking tools-test-repo… Current version {current}."
-            )
+            self.status.emit(f"Dev channel: Checking tools-test-repo… Current version {current}.")
             check = check_for_update()
             remote = check.remote_version or "not available"
             if not check.available or check.manifest is None:
@@ -214,11 +212,7 @@ class ScanWorker(QObject):
 
             self.status.emit("Scanning connected devices using read-only probes...")
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
-                code = int(
-                    cli_main(
-                        ["scan", "--deep", "--output", str(self.output_directory)]
-                    )
-                )
+                code = int(cli_main(["scan", "--deep", "--output", str(self.output_directory)]))
         except BaseException:
             stream.write("\n")
             stream.write(traceback.format_exc())
@@ -248,7 +242,9 @@ class ScanWorker(QObject):
                     console_output += f"\nGitHub issue: {report.url}"
             except BaseException:
                 report_error = traceback.format_exc()
-                self.status.emit("Automatic diagnostics reporter failed; scan bundle remains local.")
+                self.status.emit(
+                    "Automatic diagnostics reporter failed; scan bundle remains local."
+                )
                 console_output += f"\n\n[AUTO-DIAGNOSTIC ERROR]\n{report_error}"
         elif should_report(code, summary):
             console_output += (
@@ -302,8 +298,7 @@ class MainWindow(QMainWindow):
         update_layout = QHBoxLayout(update_card)
         update_layout.setContentsMargins(16, 12, 16, 12)
         self.update_label = QLabel(
-            f"Dev channel: Waiting to check — current "
-            f"{package_version_to_channel(__version__)}."
+            f"Dev channel: Waiting to check — current {package_version_to_channel(__version__)}."
         )
         self.update_label.setObjectName("UpdateStatus")
         self.update_label.setWordWrap(True)
@@ -425,9 +420,7 @@ class MainWindow(QMainWindow):
             )
         else:
             github_text = "GitHub diagnostics: Disabled by TTG_XRAY_AUTO_REPORT"
-        self.readiness_label.setText(
-            f"{adb_text}\n{unlock_text}\n{github_text}\nOutput: {output}"
-        )
+        self.readiness_label.setText(f"{adb_text}\n{unlock_text}\n{github_text}\nOutput: {output}")
 
     @Slot()
     def _start_update_check(self) -> None:
@@ -545,12 +538,16 @@ class MainWindow(QMainWindow):
             scan_id = summary.get("scan_id", "")
             self.result_label.setText(f"Scan complete — {verdict} {scan_id}".strip())
         elif code == 2:
-            suffix = " Diagnostics synced to GitHub." if report_url else " Diagnostic saved locally."
+            suffix = (
+                " Diagnostics synced to GitHub." if report_url else " Diagnostic saved locally."
+            )
             self.result_label.setText(
                 "Scan bundle created, but the evidence verdict is UNSAFE." + suffix
             )
         else:
-            suffix = " Diagnostics synced to GitHub." if report_url else " Diagnostic saved locally."
+            suffix = (
+                " Diagnostics synced to GitHub." if report_url else " Diagnostic saved locally."
+            )
             self.result_label.setText("X-Ray scan failed." + suffix)
 
         self._refresh_readiness()

@@ -40,20 +40,31 @@ def build_parser() -> argparse.ArgumentParser:
     scan = subparsers.add_parser("scan", help="Run a read-only device scan")
     scan.add_argument("--output", type=Path, default=Path("scans"))
     scan.add_argument("--mission", default="identify-and-plan")
-    scan.add_argument("--deep", action="store_true", help="Collect additional read-only diagnostics")
-    scan.add_argument("--reference-manifest", type=Path,
-                      help="Compare available hashes with an operator-supplied exact-build manifest")
+    scan.add_argument(
+        "--deep", action="store_true", help="Collect additional read-only diagnostics"
+    )
+    scan.add_argument(
+        "--reference-manifest",
+        type=Path,
+        help="Compare available hashes with an operator-supplied exact-build manifest",
+    )
     inspect = subparsers.add_parser("inspect-partition", help="Inspect a local raw partition image")
     inspect.add_argument("path", type=Path)
     inspect.add_argument("--kind", choices=["boot", "filesystem", "raw"], required=True)
     inspect.add_argument("--reference", type=Path)
     scan.add_argument(
-        "--target-usb", action="append", default=[], metavar="VID:PID",
+        "--target-usb",
+        action="append",
+        default=[],
+        metavar="VID:PID",
         help="Select any physically enumerated USB VID:PID as an investigation candidate "
-             "without asserting a servicing protocol; may be repeated",
+        "without asserting a servicing protocol; may be repeated",
     )
     scan.add_argument(
-        "--target-device", action="append", default=[], metavar="INVENTORY_ID",
+        "--target-device",
+        action="append",
+        default=[],
+        metavar="INVENTORY_ID",
         help="Select one enumerated endpoint by the 16-hex ID from discover",
     )
     scan.add_argument(
@@ -97,51 +108,87 @@ def build_parser() -> argparse.ArgumentParser:
         "discover", help="Enumerate USB interfaces without model/VID allowlists"
     )
     discover.add_argument(
-        "--target-usb", action="append", default=[], metavar="VID:PID",
+        "--target-usb",
+        action="append",
+        default=[],
+        metavar="VID:PID",
         help="Mark an OS-present USB endpoint for read-only investigation",
     )
     discover.add_argument(
-        "--target-device", action="append", default=[], metavar="INVENTORY_ID",
+        "--target-device",
+        action="append",
+        default=[],
+        metavar="INVENTORY_ID",
         help="Mark one enumerated USB interface by its inventory ID",
     )
     discover.add_argument(
-        "--output", type=Path,
+        "--output",
+        type=Path,
         help="Optional unsigned JSON inventory report (not a signed X-Ray scan)",
     )
 
-    host = subparsers.add_parser("host-scan", help="Collect native read-only host hardware evidence")
+    host = subparsers.add_parser(
+        "host-scan", help="Collect native read-only host hardware evidence"
+    )
     host.add_argument("--output", type=Path, help="New unsigned JSON report path")
-    host.add_argument("--acpi-dir", type=Path, help="New directory for validated definition table bytes")
-    host.add_argument("--allow-privileged-firmware-reads", action="store_true",
-                      help="Linux only: explicitly permit bounded sudo -n firmware reads if denied")
-    host.add_argument("--checkpoint-dir", type=Path, help="Local immutable phase journal; archives live inside it")
-    host.add_argument("--resume", action="store_true", help="Resume a same-instance, same-boot, same-source journal")
+    host.add_argument(
+        "--acpi-dir", type=Path, help="New directory for validated definition table bytes"
+    )
+    host.add_argument(
+        "--allow-privileged-firmware-reads",
+        action="store_true",
+        help="Linux only: explicitly permit bounded sudo -n firmware reads if denied",
+    )
+    host.add_argument(
+        "--checkpoint-dir", type=Path, help="Local immutable phase journal; archives live inside it"
+    )
+    host.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume a same-instance, same-boot, same-source journal",
+    )
 
-    verify = subparsers.add_parser("host-verify", help="Verify local host report and optional ACPI archive integrity")
+    verify = subparsers.add_parser(
+        "host-verify", help="Verify local host report and optional ACPI archive integrity"
+    )
     verify.add_argument("report", type=Path)
     verify.add_argument("--acpi-dir", type=Path)
-    compare_host = subparsers.add_parser("host-compare", help="Compare two verified snapshots of the same OS instance")
+    compare_host = subparsers.add_parser(
+        "host-compare", help="Compare two verified snapshots of the same OS instance"
+    )
     compare_host.add_argument("before", type=Path)
     compare_host.add_argument("after", type=Path)
 
-    acpi = subparsers.add_parser("host-acpi-analyze", help="Offline static ACPI namespace and resource index")
+    acpi = subparsers.add_parser(
+        "host-acpi-analyze", help="Offline static ACPI namespace and resource index"
+    )
     acpi.add_argument("--acpi-dir", type=Path, required=True)
     acpi.add_argument("--output-dir", type=Path, required=True)
-    acpi.add_argument("--decoder", type=Path, required=True, help="Locally reviewed ACPICA iASL binary")
+    acpi.add_argument(
+        "--decoder", type=Path, required=True, help="Locally reviewed ACPICA iASL binary"
+    )
     acpi.add_argument("--decoder-sha256", required=True)
 
-    correlate = subparsers.add_parser("host-acpi-correlate", help="Join native host and static ACPI evidence")
+    correlate = subparsers.add_parser(
+        "host-acpi-correlate", help="Join native host and static ACPI evidence"
+    )
     correlate.add_argument("host_report", type=Path)
     correlate.add_argument("static_index", type=Path)
     correlate.add_argument("--output", type=Path, required=True)
 
-    refresh = subparsers.add_parser("host-refresh", help="Fresh OS bus snapshot with optional same-boot comparison")
+    refresh = subparsers.add_parser(
+        "host-refresh", help="Fresh OS bus snapshot with optional same-boot comparison"
+    )
     refresh.add_argument("--output", type=Path, required=True)
     refresh.add_argument("--before", type=Path)
 
     pins = subparsers.add_parser("host-pinctrl", help="Read Linux pinctrl controller metadata")
     pins.add_argument("--output", type=Path, required=True)
-    pins.add_argument("--allow-privileged-pinctrl-reads", action="store_true", help="Explicitly allow bounded sudo -n metadata reads only")
+    pins.add_argument(
+        "--allow-privileged-pinctrl-reads",
+        action="store_true",
+        help="Explicitly allow bounded sudo -n metadata reads only",
+    )
 
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
@@ -150,9 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _helper_status(prefix: str) -> dict[str, bool]:
     return {
         "helper_configured": bool(os.environ.get(f"{prefix}_HELPER", "").strip()),
-        "evidence_file_configured": bool(
-            os.environ.get(f"{prefix}_EVIDENCE_FILE", "").strip()
-        ),
+        "evidence_file_configured": bool(os.environ.get(f"{prefix}_EVIDENCE_FILE", "").strip()),
     }
 
 
@@ -196,8 +241,7 @@ def _diagnostic_candidates(bundle: ScanBundle) -> list[dict[str, Any]]:
                     "active_mode": identity.active_mode,
                 },
                 "observations": [
-                    _diagnostic_observation(observation)
-                    for observation in candidate.observations
+                    _diagnostic_observation(observation) for observation in candidate.observations
                 ],
             }
         )
@@ -241,10 +285,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command in {"host-verify", "host-compare"}:
         from .host_evidence import read_report, verify, compare
+
         try:
-            payload = (verify(read_report(args.report), args.acpi_dir)
-                       if args.command == "host-verify" else
-                       compare(read_report(args.before), read_report(args.after)))
+            payload = (
+                verify(read_report(args.report), args.acpi_dir)
+                if args.command == "host-verify"
+                else compare(read_report(args.before), read_report(args.after))
+            )
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "host evidence validation"}))
             return 2
@@ -256,26 +303,41 @@ def main(argv: list[str] | None = None) -> int:
         from .host_evidence import hash_value, source_generation, instance_identity
         import platform
         from datetime import datetime, timezone
+
         try:
-            if platform.system()!="Linux" or args.output.exists():
+            if platform.system() != "Linux" or args.output.exists():
                 raise ValueError("Linux only; new output path required")
-            body={"schema":"ttg.xray.host-pinctrl.v1","system":"Linux",
-                  "source_generation":source_generation(),"os_instance_sha256":instance_identity("Linux"),
-                  "observed_at":datetime.now(timezone.utc).isoformat(),
-                  "data":linux_pinctrl(allow_privileged=args.allow_privileged_pinctrl_reads),
-                  "write_allowed":False,"signed":False}
-            body["evidence_sha256"]=hash_value(body)
-            with args.output.open("x",encoding="utf-8") as stream:json.dump(body,stream,indent=2,sort_keys=True)
-            print(json.dumps({"status":body["data"]["status"],"controllers":len(body["data"]["controllers"]),
-                              "evidence_sha256":body["evidence_sha256"]}))
-        except (OSError,ValueError) as exc:
-            print(json.dumps({"error":type(exc).__name__,"scope":"Linux pinctrl metadata"}))
+            body = {
+                "schema": "ttg.xray.host-pinctrl.v1",
+                "system": "Linux",
+                "source_generation": source_generation(),
+                "os_instance_sha256": instance_identity("Linux"),
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "data": linux_pinctrl(allow_privileged=args.allow_privileged_pinctrl_reads),
+                "write_allowed": False,
+                "signed": False,
+            }
+            body["evidence_sha256"] = hash_value(body)
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(body, stream, indent=2, sort_keys=True)
+            print(
+                json.dumps(
+                    {
+                        "status": body["data"]["status"],
+                        "controllers": len(body["data"]["controllers"]),
+                        "evidence_sha256": body["evidence_sha256"],
+                    }
+                )
+            )
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "Linux pinctrl metadata"}))
             return 2
         return 0
 
     if args.command == "host-refresh":
         from .host_refresh import capture, delta
         from .host_evidence import read_report
+
         try:
             if args.output.exists():
                 raise ValueError("refresh output already exists")
@@ -283,7 +345,19 @@ def main(argv: list[str] | None = None) -> int:
             difference = delta(read_report(args.before), snapshot) if args.before else None
             with args.output.open("x", encoding="utf-8") as stream:
                 json.dump(snapshot, stream, indent=2, sort_keys=True)
-            print(json.dumps({"buses": {k: {"count":len(v["nodes"]), "complete":v["complete"]} for k,v in snapshot["buses"].items()}, "difference":difference, "evidence_sha256":snapshot["evidence_sha256"]}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "buses": {
+                            k: {"count": len(v["nodes"]), "complete": v["complete"]}
+                            for k, v in snapshot["buses"].items()
+                        },
+                        "difference": difference,
+                        "evidence_sha256": snapshot["evidence_sha256"],
+                    },
+                    indent=2,
+                )
+            )
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "host refresh"}))
             return 2
@@ -292,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "host-acpi-correlate":
         from .host_correlate import correlate
         from .host_evidence import read_report
+
         try:
             payload = correlate(read_report(args.host_report), read_report(args.static_index))
             with args.output.open("x", encoding="utf-8") as stream:
@@ -299,22 +374,49 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "host ACPI correlation"}))
             return 2
-        print(json.dumps({k: payload[k] for k in ("matched","unmatched_or_ambiguous","table_set_matches","evidence_sha256")}, indent=2))
+        print(
+            json.dumps(
+                {
+                    k: payload[k]
+                    for k in (
+                        "matched",
+                        "unmatched_or_ambiguous",
+                        "table_set_matches",
+                        "evidence_sha256",
+                    )
+                },
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "host-acpi-analyze":
         from .host_acpi import analyze_archive
+
         try:
-            payload = analyze_archive(args.acpi_dir, args.output_dir, args.decoder, args.decoder_sha256)
+            payload = analyze_archive(
+                args.acpi_dir, args.output_dir, args.decoder, args.decoder_sha256
+            )
         except (OSError, ValueError, TypeError) as exc:
             print(json.dumps({"error": type(exc).__name__, "scope": "offline ACPI analysis"}))
             return 2
-        print(json.dumps({"input_tables": len(payload["input_tables"]),
-                          "indexed_tables": sum(x["index_status"] == "observed" for x in payload["table_results"]),
-                          "definitions": len(payload["definitions"]), "resources": len(payload["resources"]),
-                          "collision_candidates": len(payload["collision_candidates"]),
-                          "combined_namespace_attempt": payload["combined_namespace_attempt"],
-                          "evidence_sha256": payload["evidence_sha256"], "runtime_namespace_proven": False}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "input_tables": len(payload["input_tables"]),
+                    "indexed_tables": sum(
+                        x["index_status"] == "observed" for x in payload["table_results"]
+                    ),
+                    "definitions": len(payload["definitions"]),
+                    "resources": len(payload["resources"]),
+                    "collision_candidates": len(payload["collision_candidates"]),
+                    "combined_namespace_attempt": payload["combined_namespace_attempt"],
+                    "evidence_sha256": payload["evidence_sha256"],
+                    "runtime_namespace_proven": False,
+                },
+                indent=2,
+            )
+        )
         return 0 if all(x["index_status"] == "observed" for x in payload["table_results"]) else 2
 
     if args.command == "host-scan":
@@ -329,26 +431,41 @@ def main(argv: list[str] | None = None) -> int:
                 if args.acpi_dir:
                     raise ValueError("checkpoint manages its own ACPI archive")
                 from .host_checkpoint import scan
-                payload = scan(args.checkpoint_dir, args.resume, args.allow_privileged_firmware_reads)
+
+                payload = scan(
+                    args.checkpoint_dir, args.resume, args.allow_privileged_firmware_reads
+                )
             else:
                 if args.resume:
                     raise ValueError("resume requires checkpoint directory")
-                payload = scan_host(runner, archive=args.acpi_dir,
-                                    allow_privileged=args.allow_privileged_firmware_reads)
+                payload = scan_host(
+                    runner,
+                    archive=args.acpi_dir,
+                    allow_privileged=args.allow_privileged_firmware_reads,
+                )
         except (OSError, ValueError) as exc:
-            print(json.dumps({"error": type(exc).__name__, "scope": "host report or archive creation"}))
+            print(
+                json.dumps(
+                    {"error": type(exc).__name__, "scope": "host report or archive creation"}
+                )
+            )
             return 2
         body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
         if args.output:
             with args.output.open("x", encoding="utf-8") as stream:
                 stream.write(body)
         print(body, end="")
-        return 0 if any(x["status"] in {"observed", "partial"} for x in payload["sections"].values()) else 2
+        return (
+            0
+            if any(x["status"] in {"observed", "partial"} for x in payload["sections"].values())
+            else 2
+        )
 
     if args.command == "discover":
         try:
             inventory = UniversalUsbProbe(
-                runner, target_usb=tuple(args.target_usb),
+                runner,
+                target_usb=tuple(args.target_usb),
                 target_device=tuple(args.target_device),
             ).probe()
         except ValueError as exc:
@@ -356,15 +473,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         devices = [
             {
-                "vid_pid": str(item.identifiers.get("usb_vid", "")) + ":"
+                "vid_pid": str(item.identifiers.get("usb_vid", ""))
+                + ":"
                 + str(item.identifiers.get("usb_pid", "")),
                 "inventory_id": item.identifiers.get("inventory_id", ""),
                 "os_interface": item.capabilities.get("os_interface_class", ""),
                 "pnp_class": item.capabilities.get("os_pnp_class", ""),
                 "selected": item.connected,
-                "explicitly_selected": bool(
-                    item.capabilities.get("selected_explicitly", False)
-                ),
+                "explicitly_selected": bool(item.capabilities.get("selected_explicitly", False)),
                 "protocol_verified": False,
                 "write_allowed": False,
             }
@@ -381,8 +497,7 @@ def main(argv: list[str] | None = None) -> int:
             "inventory_available": any(item.available for item in inventory),
             "inventory_count": len(devices),
             "inventory_truncated": any(
-                item.capabilities.get("inventory_truncated") is True
-                for item in inventory
+                item.capabilities.get("inventory_truncated") is True for item in inventory
             ),
             "candidate_count": sum(1 for item in devices if item["selected"]),
             "devices": devices,
@@ -403,9 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         tools = {
             name: (
-                platform_tools.exists(name)
-                if name in {"adb", "fastboot"}
-                else runner.exists(name)
+                platform_tools.exists(name) if name in {"adb", "fastboot"} else runner.exists(name)
             )
             for name in (
                 "adb",
@@ -508,7 +621,8 @@ def main(argv: list[str] | None = None) -> int:
             SpdDownloadProbe(runner),
             SpdDiagnosticProbe(runner),
             UniversalUsbProbe(
-                runner, target_usb=tuple(args.target_usb),
+                runner,
+                target_usb=tuple(args.target_usb),
                 target_device=tuple(args.target_device),
             ),
             SamsungDownloadProbe(runner),
@@ -533,7 +647,8 @@ def main(argv: list[str] | None = None) -> int:
     target = write_bundle(bundle, args.output)
     if args.deep:
         (target / "deep_diagnostics.json").write_text(
-            json.dumps(bundle.plan["deep_diagnostics"], indent=2), encoding="utf-8")
+            json.dumps(bundle.plan["deep_diagnostics"], indent=2), encoding="utf-8"
+        )
     profile_loader.write_match(bundle, target)
     seal = seal_bundle(target, bundle)
     print(
@@ -542,14 +657,16 @@ def main(argv: list[str] | None = None) -> int:
                 "scan_id": bundle.scan_id,
                 "candidate_count": len(bundle.candidates),
                 "usb_inventory_count": sum(
-                    1 for item in bundle.observations
+                    1
+                    for item in bundle.observations
                     if item.transport.value == "usb_inventory"
                     and item.capabilities.get("usb_present") is True
                 ),
                 "usb_inventory": [
                     {
                         "vid_pid": str(item.identifiers.get("usb_vid", ""))
-                        + ":" + str(item.identifiers.get("usb_pid", "")),
+                        + ":"
+                        + str(item.identifiers.get("usb_pid", "")),
                         "inventory_id": item.identifiers.get("inventory_id", ""),
                         "os_interface_class": item.capabilities.get("os_interface_class"),
                         "os_pnp_class": item.capabilities.get("os_pnp_class"),

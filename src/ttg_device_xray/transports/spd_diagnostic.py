@@ -2,6 +2,7 @@
 
 No serial port is opened, and no firmware/loader/AT/DIAG command is sent.
 """
+
 from __future__ import annotations
 from typing import Any
 from ..models import TransportKind
@@ -40,9 +41,7 @@ class SpdDiagnosticProbe(ReadOnlyUsbServiceProbe):
     def _mode_for_endpoint(self, endpoint: dict[str, str]) -> str:
         return "diagnostic" if self._verified_diag_endpoint(endpoint) else "unqualified-usb"
 
-    def _endpoint_capabilities(
-        self, endpoint: dict[str, str], mode: str
-    ) -> dict[str, Any]:
+    def _endpoint_capabilities(self, endpoint: dict[str, str], mode: str) -> dict[str, Any]:
         return {
             "usb_transport_detected": True,
             "diagnostic_port_confirmed_by_usb": mode == "diagnostic",
