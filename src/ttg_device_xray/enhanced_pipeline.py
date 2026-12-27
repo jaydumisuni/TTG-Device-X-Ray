@@ -16,6 +16,7 @@ class EnhancedXRayPipeline(XRayPipeline):
         TransportKind.MTK_META,
         TransportKind.QUALCOMM_EDL,
         TransportKind.SPD_DOWNLOAD,
+        TransportKind.SPD_DIAGNOSTIC,
         TransportKind.SAMSUNG_DOWNLOAD,
     }
 
@@ -33,13 +34,13 @@ class EnhancedXRayPipeline(XRayPipeline):
             identity.active_mode = observation.mode
             identity.evidence_sources.append(observation.transport.value)
 
-            default_brand = "Samsung" if observation.transport == TransportKind.SAMSUNG_DOWNLOAD else ""
+            default_brand = (
+                "Samsung" if observation.transport == TransportKind.SAMSUNG_DOWNLOAD else ""
+            )
             identity.brand = ids.get(
                 "brand", ids.get("manufacturer", identity.brand or default_brand)
             )
-            identity.manufacturer = ids.get(
-                "manufacturer", identity.manufacturer or default_brand
-            )
+            identity.manufacturer = ids.get("manufacturer", identity.manufacturer or default_brand)
             identity.marketing_model = ids.get(
                 "marketing_model", ids.get("model_name", identity.marketing_model)
             )
@@ -58,9 +59,7 @@ class EnhancedXRayPipeline(XRayPipeline):
                     ids.get("chip_id", ids.get("platform", ids.get("target", identity.chipset))),
                 ),
             )
-            identity.serial = ids.get(
-                "serial", ids.get("serial_number", identity.serial)
-            )
+            identity.serial = ids.get("serial", ids.get("serial_number", identity.serial))
             identity.imei = ids.get("imei", identity.imei)
             identity.firmware_version = ids.get(
                 "android", ids.get("android_version", identity.firmware_version)
@@ -71,12 +70,8 @@ class EnhancedXRayPipeline(XRayPipeline):
             identity.build_fingerprint = ids.get(
                 "fingerprint", ids.get("build_fingerprint", identity.build_fingerprint)
             )
-            identity.security_patch = ids.get(
-                "security_patch", identity.security_patch
-            )
-            identity.baseband = ids.get(
-                "baseband", ids.get("modem_version", identity.baseband)
-            )
+            identity.security_patch = ids.get("security_patch", identity.security_patch)
+            identity.baseband = ids.get("baseband", ids.get("modem_version", identity.baseband))
             identity.bootloader = ids.get(
                 "bootloader",
                 ids.get(

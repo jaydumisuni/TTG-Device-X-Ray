@@ -14,6 +14,8 @@ repair, flash, or unbrick recommendation.
 
 ## Active transports
 
+- Universal USB/PnP inventory across Windows and Linux, independent of model
+  profiles, device labels and fixed VID/PID allowlists
 - Android Debug Bridge (ADB)
 - Fastboot / Fastbootd
 - MTK Preloader and Kernel META (`0E8D:2000` / `0E8D:2007`)
@@ -101,6 +103,37 @@ python scripts/validate_profiles.py
 python scripts/validate_fixtures.py
 python scripts/check_read_only.py
 ```
+
+## Universal hardware discovery
+
+Enumerate connected USB endpoints even when X-Ray has no model-specific profile:
+
+    ttg-xray discover
+    ttg-xray discover --output evidence/usb-inventory.json
+
+The discovery result contains VID:PID, a 16-hex non-raw inventory ID, OS
+interface class and separately represented candidate/protocol status. It does
+not open a serial port or send any USB diagnostic, reset or firmware command.
+
+Choose a specific unknown interface using its inventory ID (this also
+distinguishes two physical devices sharing the same VID:PID):
+
+    ttg-xray discover --target-device INVENTORY_ID
+    ttg-xray scan --target-device INVENTORY_ID --output scans
+
+Alternatively investigate every present interface with a matching VID:PID:
+
+    ttg-xray scan --target-usb 1234:5678 --output scans
+
+The selected endpoint is a read-only candidate, NOT a confirmed servicing
+protocol. The specialized ADB, Fastboot, EDL, SPD and DFU probes still
+independently verify those capabilities. Keyboard, camera, hub and other
+host peripherals appear in the inventory without automatic promotion.
+
+Windows uses present PnP or the WMI fallback; Linux uses lsusb. Scans are
+bounded to 256 interfaces and disclose truncation. The discover command
+returns unsigned OS evidence. Signed scan bundles remain separate, as do
+G0–G6 admission and effect authority.
 
 ## Run
 
@@ -197,3 +230,42 @@ authorization controls.
 ## License
 
 TTG Device X-Ray is open source under the MIT License. See `LICENSE`.
+
+
+## Optional host-owned COG evidence attestation
+
+For the opt-in native X-Ray HMAC verification, host-only Ed25519 observation signing, one-time host key enrollment and explicit revocation, see [Host-owned COG evidence authority](docs/COG_HOST_ATTESTATION.md). This facility is not automatically enrolled or activated and does not grant COG repair/write access.
+
+### Deep read-only diagnostics
+
+Use `ttg-xray scan --deep --mission diagnose-boot-failure --output scans` to
+collect manufacturer-aware Fastboot identity, transport alternatives, supported
+ADB/recovery sysfs storage health, kernel error evidence, partition offsets,
+bounded boot-chain hashes and header checks. Results are candidate-scoped in
+`deep_diagnostics.json` and sealed with the scan. No mode switching or device
+writes are performed. Missing or denied evidence remains unknown.
+
+Use `ttg-xray inspect-partition boot.img --kind boot --reference stock-boot.img`
+for local raw-image inspection and SHA-256 comparison. Use `--kind filesystem`
+for ext superblock geometry/F2FS magic, or `--kind raw` for hashing. Header
+checks are not full filesystem, signature, or firmware authentication. A
+different hash does not by itself prove corruption or a firmware mismatch.
+Qualcomm EDL requires an independently reviewed compatible helper and a
+connected EDL endpoint; the scanner does not load a programmer or enter EDL.
+
+For a live deep scan, optional `--reference-manifest exact-build.json` accepts
+an operator-supplied JSON object containing `model`, `build` and a
+`partitions` mapping (partition name to `size_bytes` and `sha256`). Only
+same-model, same-build, same-size readbacks are compared. It records byte
+differences without calling them corruption, and does not establish vendor
+signature authenticity.
+
+Fastboot deep scans also attempt bounded readback of sized boot/recovery
+partitions when the endpoint advertises a nonzero fetch capability. Temporary
+images are kept under the chosen evidence root during inspection, then
+discarded; hashes, header findings and command results remain in the report.
+An unsupported, denied or incomplete readback is not a corruption finding.
+
+### Read-only security intelligence
+
+Use `ttg-xray inspect-artifact` to identify bounded local ELF files and compare SHA-256 fingerprints without execution. Deep normal-mode Android scans capture normalized security observations, including SELinux and OS-reported management presence. `ttg-xray security-compare` compares historical digest-checked reports without claiming authenticated state. See [Security intelligence](docs/security-intelligence.md) for scope and limitations.
