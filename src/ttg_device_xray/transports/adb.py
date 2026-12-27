@@ -10,6 +10,7 @@ from ..analyzers.deep_diagnostics import (
     inspect_header,
     parse_health,
 )
+from ..analyzers.security_state import state_report
 from ..command import Runner
 from ..models import TransportKind, TransportObservation
 
@@ -132,6 +133,19 @@ done"""
                     "bootloader_locked": self._bootloader_locked(observation.identifiers),
                 }
             )
+
+            if self.deep and state == "device":
+                security_reads = {
+                    "selinux": self._adb(serial, "shell", "getenforce"),
+                    "build_type": self._adb(serial, "shell", "getprop", "ro.build.type"),
+                    "debuggable": self._adb(serial, "shell", "getprop", "ro.debuggable"),
+                    "secure": self._adb(serial, "shell", "getprop", "ro.secure"),
+                    "management": self._adb(serial, "shell", "dpm", "list-owners"),
+                }
+                # Keep only normalized, non-identifying management/security evidence.
+                observation.capabilities["security_state"] = state_report(
+                    observation.identifiers, shell_id, security_reads
+                )
 
             partition_evidence = self._adb(
                 serial, "shell", "sh", "-c", self.PARTITION_SCRIPT, timeout=30

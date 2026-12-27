@@ -190,6 +190,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly allow bounded sudo -n metadata reads only",
     )
 
+    artifact = subparsers.add_parser("inspect-artifact", help="Identify a bounded local executable without running it")
+    artifact.add_argument("path", type=Path)
+    artifact.add_argument("--known-sha256")
+    security = subparsers.add_parser("security-compare", help="Compare historical read-only Android scan bundles")
+    security.add_argument("before", type=Path)
+    security.add_argument("after", type=Path)
+
     subparsers.add_parser("doctor", help="Check local transport tools")
     return parser
 
@@ -575,6 +582,20 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command in {"inspect-artifact", "security-compare"}:
+        from .analyzers.artifact_identity import inspect_artifact
+        from .analyzers.security_state import compare_security
+
+        try:
+            report = (inspect_artifact(args.path, args.known_sha256)
+                      if args.command == "inspect-artifact"
+                      else compare_security(args.before, args.after))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            print(json.dumps({"error": type(exc).__name__, "scope": "read-only evidence"}))
+            return 2
+        print(json.dumps(report, indent=2, sort_keys=True))
         return 0
 
     if args.command == "inspect-partition":

@@ -265,3 +265,7 @@ partitions when the endpoint advertises a nonzero fetch capability. Temporary
 images are kept under the chosen evidence root during inspection, then
 discarded; hashes, header findings and command results remain in the report.
 An unsupported, denied or incomplete readback is not a corruption finding.
+
+### Read-only security intelligence
+
+Use `ttg-xray inspect-artifact` to identify bounded local ELF files and compare SHA-256 fingerprints without execution. Deep normal-mode Android scans capture normalized security observations, including SELinux and OS-reported management presence. `ttg-xray security-compare` compares historical digest-checked reports without claiming authenticated state. See [Security intelligence](docs/security-intelligence.md) for scope and limitations.
